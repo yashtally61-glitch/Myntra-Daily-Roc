@@ -1366,11 +1366,11 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
         # ── Reconcile ─────────────────────────────────────────────────────────
         with st.spinner("Reconciling…"):
             m_result = myntra_reconcile(
-                m_rates, m_orders_df, m_oms_map, m_yrn_map, m_pwn_map, m_closed_map,
-                fix_df=m_fix_df, rebate_df=m_rebate_df, report_date=m_report_date,
-                brand_filter=m_brand_filter if m_brand_filter else None,
-                brand_cfg=m_brand_cfg)
-
+    m_rates, m_orders_df, m_oms_map, m_yrn_map, m_pwn_map, m_closed_map,
+    fix_df=m_fix_df, rebate_df=m_rebate_df, report_date=m_report_date,
+    brand_filter=m_brand_filter if m_brand_filter else None,
+    brand_cfg=m_brand_cfg,
+    rate_format=m_rate_format, rate_v2=m_rate_v2)
         m_ok_df    = m_result[m_result["_slab_ok"] == True]
         m_bad_df   = m_result[m_result["_slab_ok"] == False]
         m_fix_rows = int((m_result["_rate_source"] == "Fix Rate").sum())
