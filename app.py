@@ -248,7 +248,8 @@ def myntra_load_rate_v2(file_bytes):
     issues += validate_v2_slab(comm, ["Brand","_cat_key"], "Lower Limit","Upper Limit","Commission Percentage","Commission")
     issues += validate_v2_slab(fee,  ["Brand","_cat_key"], "Lower Limit","Upper Limit","Fixed Fee","Fixed Fee")
     issues += validate_v2_slab(mkt,  ["Brand","_cat_key"], "Lower Limit","Upper Limit","Seller Marketing Fee Percentage","Marketing")
-    issues += validate_v2_slab(gt,   ["_cat_key"],         "Lower Limit","Upper Limit","Commission Percentage","GT")
+    gt["_global_key"] = "ALL"
+    issues += validate_v2_slab(gt,   ["_global_key"],      "Lower Limit","Upper Limit","Commission Percentage","GT")
 
     return dict(commission=comm, fee=fee, marketing=mkt, gt=gt), issues
 
@@ -268,6 +269,18 @@ def _lookup_v2(df, filters, lo_col, hi_col, val, val_col):
     return float(m.iloc[0][val_col])
 
 
+def _lookup_v2_global(df, lo_col, hi_col, val, val_col):
+    """Like _lookup_v2 but ignores Brand/Article Type entirely — used for GT,
+    which is one universal SP-bracket schedule shared across every brand and
+    category, not something that needs to be matched per Article Type."""
+    valid = df[df[lo_col].notna() & df[hi_col].notna()]
+    m = valid[(valid[lo_col] <= val) & (valid[hi_col] > val)]
+    if m.empty:
+        m = valid[(valid[lo_col] <= val) & (valid[hi_col] >= val)]
+    if m.empty:
+        return None
+    return float(m.iloc[0][val_col])
+
 def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     """GT/Commission/Fixed Fee brackets are matched on SP directly (not V).
     Gender is ignored — if multiple Gender rows conflict for the same bracket,
@@ -285,7 +298,7 @@ def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     if not cat_key or cat_key in ("nan","none",""):
         return None
 
-    GT = _lookup_v2(rate_v2["gt"], {"_cat_key": cat_key}, "Lower Limit","Upper Limit", SP, "Commission Percentage")
+    GT = _lookup_v2_global(rate_v2["gt"], "Lower Limit","Upper Limit", SP, "Commission Percentage")
     if GT is None:
         return None
     comm_pct = _lookup_v2(rate_v2["commission"], {"Brand": brand_str, "_cat_key": cat_key},
