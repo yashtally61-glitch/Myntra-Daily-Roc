@@ -159,6 +159,180 @@ def validate_slab_ranges(rates):
     return issues
 
 
+# ── Myntra Rate Card v2 (Commission / Fixed Fee / Seller Marketing / GT sheets) ─
+# New Myntra rate-card format: instead of one combined "Rates" sheet, brackets
+# now live in 4 separate sheets, each keyed by Brand + Article Type (+ Gender).
+# Per user instruction: Gender is ignored (Orders CSV has no Gender column) and
+# every Lower/Upper Limit bracket is matched against Selling Price (SP) directly
+# — not SP-minus-GT like the old "V" based commission slab.
+V2_REQUIRED_SHEETS = {"Commission", "Fixed Fee", "Seller Marketing", "GT"}
+
+
+def validate_v2_slab(df, group_cols, lo_col, hi_col, val_col, label):
+    """Generic bracket validator for the v2 sheets. Because Gender is ignored,
+    the same Brand+Category(+bracket) can legitimately appear multiple times
+    (once per Gender) — if those rows disagree on the value, that's a real
+    conflict worth flagging since only one of them will be used."""
+    issues = []
+    if df is None or df.empty:
+        return issues
+    for keys, g in df.groupby(group_cols):
+        keys = keys if isinstance(keys, tuple) else (keys,)
+        gg = g.dropna(subset=[lo_col, hi_col]).sort_values(lo_col)
+        if gg.empty:
+            continue
+        seen = {}
+        for _, r in gg.iterrows():
+            k = (r[lo_col], r[hi_col])
+            seen.setdefault(k, set()).add(r[val_col])
+        for (lo, hi), vals in seen.items():
+            if len(vals) > 1:
+                issues.append(dict(group=" / ".join(map(str, keys)), kind="GENDER_CONFLICT", column=label,
+                    detail=f"[{lo}-{hi}) has different {label} values across Gender rows: {sorted(vals)} — first row wins"))
+        uniq = gg.drop_duplicates(subset=[lo_col, hi_col]).sort_values(lo_col).reset_index(drop=True)
+        for i in range(len(uniq)):
+            cur = uniq.iloc[i]
+            if cur[hi_col] < cur[lo_col]:
+                issues.append(dict(group=" / ".join(map(str, keys)), kind="INVALID", column=label,
+                    detail=f"row has {lo_col}={cur[lo_col]} > {hi_col}={cur[hi_col]}"))
+            if i + 1 < len(uniq):
+                nxt = uniq.iloc[i + 1]
+                if nxt[lo_col] > cur[hi_col]:
+                    issues.append(dict(group=" / ".join(map(str, keys)), kind="GAP", column=label,
+                        detail=f"no bracket covers {cur[hi_col]} – {nxt[lo_col]}"))
+    return issues
+
+
+@st.cache_data(show_spinner=False)
+def myntra_load_rate_v2(file_bytes):
+    import openpyxl
+    wb = openpyxl.load_workbook(BytesIO(file_bytes), data_only=True)
+    missing_sheets = V2_REQUIRED_SHEETS - set(wb.sheetnames)
+    if missing_sheets:
+        raise ValueError(f"New-format rate file missing sheets: {', '.join(sorted(missing_sheets))}")
+
+    def _sheet_df(sn, required_cols):
+        ws = wb[sn]
+        rows = list(ws.iter_rows(min_row=1, values_only=True))
+        if not rows:
+            raise ValueError(f"'{sn}' sheet is empty.")
+        header = [str(c).strip() if c is not None else f"col_{i}" for i, c in enumerate(rows[0])]
+        df = pd.DataFrame(rows[1:], columns=header)
+        df = df.dropna(how="all").reset_index(drop=True)
+        missing_c = [c for c in required_cols if c not in df.columns]
+        if missing_c:
+            raise ValueError(f"'{sn}' sheet missing columns: {', '.join(missing_c)}")
+        return df
+
+    comm = _sheet_df("Commission",       ["Brand","Article Type","Lower Limit","Upper Limit","Commission Percentage"])
+    fee  = _sheet_df("Fixed Fee",        ["Brand","Article Type","Lower Limit","Upper Limit","Fixed Fee"])
+    mkt  = _sheet_df("Seller Marketing", ["Brand","Article Type","Lower Limit","Upper Limit","Seller Marketing Fee Percentage"])
+    gt   = _sheet_df("GT",               ["Article Type","Lower Limit","Upper Limit","Commission Percentage"])
+
+    for df_ in (comm, fee, mkt):
+        df_["Brand"] = df_["Brand"].astype(str).str.strip()
+    for df_ in (comm, fee, mkt, gt):
+        df_["Article Type"] = df_["Article Type"].astype(str).str.strip()
+        df_["_cat_key"]     = df_["Article Type"].str.lower()
+
+    for c in ["Lower Limit","Upper Limit","Commission Percentage"]:
+        comm[c] = pd.to_numeric(comm[c], errors="coerce")
+    for c in ["Lower Limit","Upper Limit","Fixed Fee"]:
+        fee[c] = pd.to_numeric(fee[c], errors="coerce")
+    for c in ["Lower Limit","Upper Limit","Seller Marketing Fee Percentage"]:
+        mkt[c] = pd.to_numeric(mkt[c], errors="coerce")
+    for c in ["Lower Limit","Upper Limit","Commission Percentage"]:
+        gt[c] = pd.to_numeric(gt[c], errors="coerce")
+
+    issues = []
+    issues += validate_v2_slab(comm, ["Brand","_cat_key"], "Lower Limit","Upper Limit","Commission Percentage","Commission")
+    issues += validate_v2_slab(fee,  ["Brand","_cat_key"], "Lower Limit","Upper Limit","Fixed Fee","Fixed Fee")
+    issues += validate_v2_slab(mkt,  ["Brand","_cat_key"], "Lower Limit","Upper Limit","Seller Marketing Fee Percentage","Marketing")
+    issues += validate_v2_slab(gt,   ["_cat_key"],         "Lower Limit","Upper Limit","Commission Percentage","GT")
+
+    return dict(commission=comm, fee=fee, marketing=mkt, gt=gt), issues
+
+
+def _lookup_v2(df, filters, lo_col, hi_col, val, val_col):
+    sub = df
+    for c, v in filters.items():
+        sub = sub[sub[c] == v]
+    if sub.empty:
+        return None
+    valid = sub[sub[lo_col].notna() & sub[hi_col].notna()]
+    m = valid[(valid[lo_col] <= val) & (valid[hi_col] > val)]
+    if m.empty:
+        m = valid[(valid[lo_col] <= val) & (valid[hi_col] >= val)]
+    if m.empty:
+        return None
+    return float(m.iloc[0][val_col])
+
+
+def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
+    """GT/Commission/Fixed Fee brackets are matched on SP directly (not V).
+    Gender is ignored — if multiple Gender rows conflict for the same bracket,
+    the first one found is used (flagged as GENDER_CONFLICT during load).
+    Marketing may legitimately be missing (brand not in the Marketing sheet)
+    — caller falls back to the manual Brand Charges Configuration in that case."""
+    try:
+        brand_str = str(brand).strip()
+        cat_key   = str(cat).strip().lower()
+        SP        = float(SP)
+    except Exception:
+        return None
+    if not brand_str or brand_str.lower() in ("nan","none",""):
+        return None
+    if not cat_key or cat_key in ("nan","none",""):
+        return None
+
+    GT = _lookup_v2(rate_v2["gt"], {"_cat_key": cat_key}, "Lower Limit","Upper Limit", SP, "Commission Percentage")
+    if GT is None:
+        return None
+    comm_pct = _lookup_v2(rate_v2["commission"], {"Brand": brand_str, "_cat_key": cat_key},
+                          "Lower Limit","Upper Limit", SP, "Commission Percentage")
+    if comm_pct is None:
+        return None
+    fixed_fee = _lookup_v2(rate_v2["fee"], {"Brand": brand_str, "_cat_key": cat_key},
+                           "Lower Limit","Upper Limit", SP, "Fixed Fee")
+    if fixed_fee is None:
+        return None
+    mkt_pct = _lookup_v2(rate_v2["marketing"], {"Brand": brand_str, "_cat_key": cat_key},
+                         "Lower Limit","Upper Limit", SP, "Seller Marketing Fee Percentage")
+
+    comm_amt = round(comm_pct / 100.0 * SP, 2)
+    return GT, comm_pct, comm_amt, fixed_fee, mkt_pct
+
+
+@st.cache_data(show_spinner=False)
+def myntra_load_sku_mapping(file_bytes):
+    """Extracts Replace Sku / Price We Need / Closed sheets from any workbook
+    that has them — used standalone since the new rate-card format no longer
+    bundles these SKU-mapping sheets alongside the rates."""
+    import openpyxl
+    wb = openpyxl.load_workbook(BytesIO(file_bytes), data_only=True)
+    oms_map, yrn_map = {}, {}
+    if "Replace Sku" in wb.sheetnames:
+        for row in wb["Replace Sku"].iter_rows(min_row=2, values_only=True):
+            row = list(row) + [None] * max(0, 5 - len(row))
+            if row[2] and row[4]: oms_map[str(row[2]).strip()] = str(row[4]).strip()
+            if row[1] and row[4]: yrn_map[str(row[1]).strip()] = str(row[4]).strip()
+    pwn_map = {}
+    for sn in wb.sheetnames:
+        if sn.strip().lower().startswith("price we need"):
+            for row in wb[sn].iter_rows(min_row=2, values_only=True):
+                row = list(row) + [None] * 3
+                if row[1] and row[2] is not None:
+                    pwn_map[str(row[1]).strip()] = row[2]
+            break
+    closed_map = {}
+    if "Closed" in wb.sheetnames:
+        for row in wb["Closed"].iter_rows(min_row=2, values_only=True):
+            row = list(row) + [None] * 3
+            if row[1] and row[2] is not None:
+                closed_map[str(row[1]).strip()] = row[2]
+    return oms_map, yrn_map, pwn_map, closed_map
+
+
 # ── Myntra File Loaders ───────────────────────────────────────────────────────
 
 @st.cache_data(show_spinner=False)
@@ -379,7 +553,8 @@ def myntra_get_pwn(oms_map, yrn_map, pwn_map, closed_map, seller_sku, myntra_sku
 
 
 def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
-                     fix_df=None, rebate_df=None, report_date=None, brand_filter=None, brand_cfg=None):
+                     fix_df=None, rebate_df=None, report_date=None, brand_filter=None, brand_cfg=None,
+                     rate_format="legacy", rate_v2=None):
     df = df.copy()
     df["brand"]        = df["brand"].astype(str).str.strip()
     df["article type"] = df["article type"].astype(str).str.strip()
@@ -404,6 +579,31 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                        _myntra_payable=myntra_pay, _marketing=marketing,
                        _return_ch=return_ch, _royalty=royalty,
                        _slab_ok=True, _rate_source="Fix Rate")
+        elif rate_format == "v2":
+            res = get_charges_from_slab_v2(rate_v2, brand, cat, SP)
+            if res is None:
+                rec = dict(_GT=None,_V=None,_comm_rate=None,_comm_amt=None,_fixed_fee=None,
+                           _total_charges=None,_gst=None,_myntra_payable=None,
+                           _marketing=None,_return_ch=None,_royalty=None,
+                           _slab_ok=False,_rate_source="No Match")
+            else:
+                GT, comm_pct, comm_amt, fixed_fee, mkt_pct = res
+                V          = round(SP - GT, 2)
+                total_ch   = round(comm_amt + GT + fixed_fee, 2)
+                gst        = round((total_ch - GT) * GST_RATE, 2)
+                myntra_pay = round(SP - total_ch - gst, 2)
+                cfg_marketing, return_ch, royalty = compute_brand_charges(brand, SP, V, brand_cfg)
+                if mkt_pct is not None:
+                    marketing  = round(SP * (mkt_pct / 100.0), 2)
+                    mkt_source = "Marketing Slab"
+                else:
+                    marketing  = cfg_marketing
+                    mkt_source = "Manual fallback"
+                rec = dict(_GT=GT, _V=V, _comm_rate=comm_pct/100.0, _comm_amt=comm_amt,
+                           _fixed_fee=fixed_fee, _total_charges=total_ch, _gst=gst,
+                           _myntra_payable=myntra_pay, _marketing=marketing,
+                           _return_ch=return_ch, _royalty=royalty,
+                           _slab_ok=True, _rate_source="Slab v2", _mkt_source=mkt_source)
         else:
             GT, V, comm_rate, comm_amt, fixed_fee = get_charges_from_slab(rates, brand, cat, SP)
             if GT is None:
@@ -957,14 +1157,20 @@ with tab_myntra:
     st.markdown("### Myntra Seller Reconciliation")
 
     # File uploaders inside the tab itself (works cleanly in Streamlit)
-    mc1, mc2, mc3 = st.columns([1.5, 1.5, 1])
+    mc1, mc2, mc3, mc4 = st.columns([1.4, 1.3, 1.1, 1.2])
     with mc1:
-        m_slab_file = st.file_uploader("① Slab.xlsx (Rates + Replace Sku)", type=["xlsx"], key="m_slab")
+        m_slab_file = st.file_uploader(
+            "① Rate File — legacy Slab.xlsx OR new Commission/Fixed Fee/Marketing/GT.xlsx",
+            type=["xlsx"], key="m_slab")
     with mc2:
         m_csv_files = st.file_uploader("② Orders CSV (one or more)", type=["csv"],
                                         key="m_csv", accept_multiple_files=True)
     with mc3:
         m_fix_file = st.file_uploader("③ Fix Rate Sheet (optional, incl. Rebate tab)", type=["xlsx"], key="m_fix")
+    with mc4:
+        m_map_file = st.file_uploader(
+            "④ SKU Mapping (optional — Replace Sku / Price We Need / Closed)",
+            type=["xlsx"], key="m_map")
 
     m_col_date, m_col_brand = st.columns([1, 2])
     with m_col_date:
@@ -986,9 +1192,12 @@ with tab_myntra:
 
     st.markdown("""<div class="upload-hint" style="margin-bottom:1rem;">
 <b>Priority per order:</b> 1. Fix Rate (Brand + Style ID + Date) &nbsp;·&nbsp;
-2. Slab (Brand + Category + SP range)<br>
-<b>Fix Rate:</b> Payable = SP − GT − Comm − Fee (GST embedded) &nbsp;·&nbsp;
-<b>Slab:</b> V=SP−GT · Comm=rate(V)×V · GST=(Comm+Fee)×18%<br>
+2. Rate Slab (Brand + Category + SP bracket)<br>
+<b>Fix Rate:</b> Payable = SP − GT − Comm − Fee (GST embedded)<br>
+<b>Legacy Slab:</b> V=SP−GT · Comm=rate(V)×V · GST=(Comm+Fee)×18%<br>
+<b>New Slab (Commission/Fixed Fee/Marketing/GT sheets):</b> all brackets matched on SP directly ·
+Comm=rate×SP · GT=flat charge · Marketing=rate×SP (falls back to manual config if brand/category has no Marketing row) ·
+Gender is ignored · GST=(Comm+Fee)×18%<br>
 <b>Rebate (optional 'Rebate' tab):</b> Brand + Style ID + Date window → Rebate ₹ is credited
 in its own column, on top of whichever calculation above applied.
 </div>""", unsafe_allow_html=True)
@@ -996,33 +1205,83 @@ in its own column, on top of whichever calculation above applied.
     if not m_slab_file or not m_csv_files:
         c1, c2 = st.columns(2)
         with c1:
-            st.markdown("""<div class="info-box"><b>Step 1 – Slab.xlsx</b><br>
-Rate table with a <code>Rates</code> sheet — Brand Name, Category, slab limits.</div>""",
+            st.markdown("""<div class="info-box"><b>Step 1 – Rate File</b><br>
+Either the legacy <code>Slab.xlsx</code> (single <code>Rates</code> sheet), or the new format with
+<code>Commission</code>, <code>Fixed Fee</code>, <code>Seller Marketing</code> and <code>GT</code> sheets.
+Format is auto-detected.</div>""",
                 unsafe_allow_html=True)
         with c2:
             st.markdown("""<div class="info-box"><b>Step 2 – Orders CSV (one or more)</b><br>
 Myntra Seller Orders export — <code>brand</code>, <code>article type</code>,
 <code>final amount</code>, <code>style id</code>.</div>""", unsafe_allow_html=True)
     else:
-        # ── Load Slab ─────────────────────────────────────────────────────────
-        with st.spinner("Loading slab rates…"):
-            try:
-                m_rates, m_oms_map, m_yrn_map, m_pwn_map, m_closed_map, m_slab_issues = \
-                    myntra_load_slab(m_slab_file.read())
-            except Exception as e:
-                st.error(f"❌ Slab error: {e}"); st.stop()
+        # ── Detect & load rate file (legacy single-sheet vs new multi-sheet) ────
+        import openpyxl as _oxl
+        m_slab_bytes = m_slab_file.read()
+        try:
+            _wb_peek = _oxl.load_workbook(BytesIO(m_slab_bytes), read_only=True)
+            _sheetnames = set(_wb_peek.sheetnames)
+            _wb_peek.close()
+        except Exception as e:
+            st.error(f"❌ Could not read rate file: {e}"); st.stop()
+
+        m_oms_map, m_yrn_map, m_pwn_map, m_closed_map = {}, {}, {}, {}
+        m_rates, m_rate_v2 = None, None
+
+        if V2_REQUIRED_SHEETS.issubset(_sheetnames):
+            m_rate_format = "v2"
+            with st.spinner("Loading new-format rate card (Commission/Fixed Fee/Marketing/GT)…"):
+                try:
+                    m_rate_v2, m_slab_issues = myntra_load_rate_v2(m_slab_bytes)
+                except Exception as e:
+                    st.error(f"❌ Rate file error: {e}"); st.stop()
+            st.markdown('<div class="info-box-green">🆕 <b>New rate-card format detected</b> — '
+                        f'Commission ({len(m_rate_v2["commission"])} rows) · Fixed Fee ({len(m_rate_v2["fee"])} rows) · '
+                        f'Marketing ({len(m_rate_v2["marketing"])} rows) · GT ({len(m_rate_v2["gt"])} rows). '
+                        'All brackets matched on Selling Price; Gender ignored.</div>', unsafe_allow_html=True)
+            # This file has no Replace Sku / PWN / Closed sheets by design — try anyway in case it does.
+            m_oms_map, m_yrn_map, m_pwn_map, m_closed_map = myntra_load_sku_mapping(m_slab_bytes)
+        elif "Rates" in _sheetnames:
+            m_rate_format = "legacy"
+            with st.spinner("Loading slab rates…"):
+                try:
+                    m_rates, m_oms_map, m_yrn_map, m_pwn_map, m_closed_map, m_slab_issues = \
+                        myntra_load_slab(m_slab_bytes)
+                except Exception as e:
+                    st.error(f"❌ Slab error: {e}"); st.stop()
+        else:
+            st.error("❌ Rate file doesn't match either format — expected a 'Rates' sheet (legacy) "
+                     "or Commission/Fixed Fee/Seller Marketing/GT sheets (new).")
+            st.stop()
+
+        # ── Optional dedicated SKU-mapping file (overrides/fills in whatever was found above) ─
+        if m_map_file:
+            with st.spinner("Loading SKU mapping…"):
+                try:
+                    _oms2, _yrn2, _pwn2, _closed2 = myntra_load_sku_mapping(m_map_file.read())
+                    m_oms_map.update(_oms2); m_yrn_map.update(_yrn2)
+                    m_pwn_map.update(_pwn2); m_closed_map.update(_closed2)
+                    st.success(f"✅ SKU mapping loaded — {len(_oms2):,} Replace Sku · "
+                               f"{len(_pwn2):,} PWN prices · {len(_closed2):,} Closed prices")
+                except Exception as e:
+                    st.warning(f"SKU mapping file not loaded: {e}")
+        elif m_rate_format == "v2" and not m_oms_map and not m_pwn_map and not m_closed_map:
+            st.markdown("""<div class="warn-box">⚠️ No SKU mapping found (no Replace Sku / Price We Need / Closed
+sheets in the rate file, and no ④ SKU Mapping file uploaded). Charges will still be calculated correctly,
+but PWN+10% price columns will be blank — upload a mapping file (④) if you need those filled in.</div>""",
+                unsafe_allow_html=True)
 
         if m_slab_issues:
-            n_conflict = sum(1 for i in m_slab_issues if i["kind"] == "CONFLICT")
+            n_conflict = sum(1 for i in m_slab_issues if i["kind"] in ("CONFLICT","GENDER_CONFLICT"))
             n_gap      = sum(1 for i in m_slab_issues if i["kind"] in ("GAP","INVALID"))
             with st.expander(
-                f"⚠️ Slab data issues — {len(m_slab_issues)} "
+                f"⚠️ Rate data issues — {len(m_slab_issues)} "
                 f"({n_conflict} conflict{'s' if n_conflict!=1 else ''}, "
                 f"{n_gap} gap/invalid) — click to review", expanded=True):
                 st.markdown("""<div class="warn-box">
-<b>CONFLICT</b> = overlapping brackets with different charges (wrong amount may be picked).
+<b>CONFLICT / GENDER_CONFLICT</b> = overlapping brackets with different charges (only the first is used).
 <b>GAP/INVALID</b> = price range with no matching bracket (shows as "Unmatched").
-Fix the Rates sheet and re-upload.</div>""", unsafe_allow_html=True)
+Fix the rate file and re-upload.</div>""", unsafe_allow_html=True)
                 st.dataframe(pd.DataFrame(m_slab_issues), use_container_width=True, hide_index=True)
 
         # ── Load Fix Rate (+ Rebate) ─────────────────────────────────────────
