@@ -254,9 +254,7 @@ def myntra_load_rate_v2(file_bytes):
     issues += validate_v2_slab(comm, ["Brand","_cat_key"], "Lower Limit","Upper Limit","Commission Percentage","Commission")
     issues += validate_v2_slab(fee,  ["Brand","_cat_key"], "Lower Limit","Upper Limit","Fixed Fee","Fixed Fee")
     issues += validate_v2_slab(mkt,  ["Brand","_cat_key"], "Lower Limit","Upper Limit","Seller Marketing Fee Percentage","Marketing")
-    gt["_global_key"] = "ALL"
-    issues += validate_v2_slab(gt,   ["_global_key"],      "Lower Limit","Upper Limit","Commission Percentage","GT")
-
+    issues += validate_v2_slab(gt,   ["_cat_key"],      "Lower Limit","Upper Limit","Commission Percentage","GT")
     return dict(commission=comm, fee=fee, marketing=mkt, gt=gt), issues
 
 
@@ -335,7 +333,7 @@ def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     if not cat_key or cat_key in ("nan","none",""):
         return None
 
-    GT = _lookup_v2_global(rate_v2["gt"], "Lower Limit","Upper Limit", SP, "Commission Percentage")
+    GT = _lookup_v2_by_category(rate_v2["gt"], cat_key, "Lower Limit","Upper Limit", SP, "Commission Percentage")
     if GT is None:
         return None
     comm_pct = _lookup_v2(rate_v2["commission"], {"Brand": brand_str, "_cat_key": cat_key},
