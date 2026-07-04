@@ -302,6 +302,21 @@ def _lookup_v2_fee_row(df, filters, lo_col, hi_col, val):
     return float(ff), "Fixed Fee"
 
 
+def _lookup_v2_by_category(df, cat_key, lo_col, hi_col, val, val_col):
+    """Looks up a bracket value filtered by Article Type (_cat_key) only —
+    used for GT, which doesn't vary by Brand."""
+    sub = df[df["_cat_key"] == cat_key]
+    if sub.empty:
+        return None
+    valid = sub[sub[lo_col].notna() & sub[hi_col].notna()]
+    m = valid[(valid[lo_col] <= val) & (valid[hi_col] > val)]
+    if m.empty:
+        m = valid[(valid[lo_col] <= val) & (valid[hi_col] >= val)]
+    if m.empty:
+        return None
+    return float(m.iloc[0][val_col])
+
+
 def _lookup_v2_global(df, lo_col, hi_col, val, val_col):
     """Like _lookup_v2 but ignores Brand/Article Type entirely — used for GT,
     which is one universal SP-bracket schedule shared across every brand and
