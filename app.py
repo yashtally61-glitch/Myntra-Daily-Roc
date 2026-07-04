@@ -229,6 +229,12 @@ def myntra_load_rate_v2(file_bytes):
     mkt  = _sheet_df("Seller Marketing", ["Brand","Article Type","Lower Limit","Upper Limit","Seller Marketing Fee Percentage"])
     gt   = _sheet_df("GT",               ["Article Type","Lower Limit","Upper Limit","Commission Percentage"])
 
+    # "Incentivised Fixed Fee" is an optional column on the Fixed Fee sheet.
+    # When present and non-blank for a matched bracket, it takes priority over
+    # the plain "Fixed Fee" value for that bracket (see get_charges_from_slab_v2).
+    if "Incentivised Fixed Fee" not in fee.columns:
+        fee["Incentivised Fixed Fee"] = np.nan
+
     for df_ in (comm, fee, mkt):
         df_["Brand"] = df_["Brand"].astype(str).str.strip()
     for df_ in (comm, fee, mkt, gt):
@@ -237,7 +243,7 @@ def myntra_load_rate_v2(file_bytes):
 
     for c in ["Lower Limit","Upper Limit","Commission Percentage"]:
         comm[c] = pd.to_numeric(comm[c], errors="coerce")
-    for c in ["Lower Limit","Upper Limit","Fixed Fee"]:
+    for c in ["Lower Limit","Upper Limit","Fixed Fee","Incentivised Fixed Fee"]:
         fee[c] = pd.to_numeric(fee[c], errors="coerce")
     for c in ["Lower Limit","Upper Limit","Seller Marketing Fee Percentage"]:
         mkt[c] = pd.to_numeric(mkt[c], errors="coerce")
@@ -269,6 +275,35 @@ def _lookup_v2(df, filters, lo_col, hi_col, val, val_col):
     return float(m.iloc[0][val_col])
 
 
+def _lookup_v2_fee_row(df, filters, lo_col, hi_col, val):
+    """Fixed Fee lookup with Incentivised Fixed Fee priority.
+
+    Matches the bracket the same way _lookup_v2 does, then for that single
+    matched row: if 'Incentivised Fixed Fee' has a real value, use it; otherwise
+    fall back to the plain 'Fixed Fee' value from the same row. Returns
+    (fixed_fee_value, source_label) or (None, None) if nothing matched.
+    """
+    sub = df
+    for c, v in filters.items():
+        sub = sub[sub[c] == v]
+    if sub.empty:
+        return None, None
+    valid = sub[sub[lo_col].notna() & sub[hi_col].notna()]
+    m = valid[(valid[lo_col] <= val) & (valid[hi_col] > val)]
+    if m.empty:
+        m = valid[(valid[lo_col] <= val) & (valid[hi_col] >= val)]
+    if m.empty:
+        return None, None
+    row = m.iloc[0]
+    inc = row.get("Incentivised Fixed Fee")
+    if inc is not None and pd.notna(inc):
+        return float(inc), "Incentivised Fixed Fee"
+    ff = row.get("Fixed Fee")
+    if ff is None or pd.isna(ff):
+        return None, None
+    return float(ff), "Fixed Fee"
+
+
 def _lookup_v2_global(df, lo_col, hi_col, val, val_col):
     """Like _lookup_v2 but ignores Brand/Article Type entirely — used for GT,
     which is one universal SP-bracket schedule shared across every brand and
@@ -286,7 +321,9 @@ def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     Gender is ignored — if multiple Gender rows conflict for the same bracket,
     the first one found is used (flagged as GENDER_CONFLICT during load).
     Marketing may legitimately be missing (brand not in the Marketing sheet)
-    — caller falls back to the manual Brand Charges Configuration in that case."""
+    — caller falls back to the manual Brand Charges Configuration in that case.
+    Fixed Fee: if the matched bracket has an 'Incentivised Fixed Fee' value,
+    that value is used instead of the plain 'Fixed Fee' for that bracket."""
     try:
         brand_str = str(brand).strip()
         cat_key   = str(cat).strip().lower()
@@ -305,15 +342,15 @@ def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
                           "Lower Limit","Upper Limit", SP, "Commission Percentage")
     if comm_pct is None:
         return None
-    fixed_fee = _lookup_v2(rate_v2["fee"], {"Brand": brand_str, "_cat_key": cat_key},
-                           "Lower Limit","Upper Limit", SP, "Fixed Fee")
+    fixed_fee, fee_source = _lookup_v2_fee_row(rate_v2["fee"], {"Brand": brand_str, "_cat_key": cat_key},
+                                               "Lower Limit","Upper Limit", SP)
     if fixed_fee is None:
         return None
     mkt_pct = _lookup_v2(rate_v2["marketing"], {"Brand": brand_str, "_cat_key": cat_key},
                          "Lower Limit","Upper Limit", SP, "Seller Marketing Fee Percentage")
 
     comm_amt = round(comm_pct / 100.0 * SP, 2)
-    return GT, comm_pct, comm_amt, fixed_fee, mkt_pct
+    return GT, comm_pct, comm_amt, fixed_fee, mkt_pct, fee_source
 
 
 @st.cache_data(show_spinner=False)
@@ -591,16 +628,16 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                        _fixed_fee=fixed_fee, _total_charges=total_ch, _gst=0.0,
                        _myntra_payable=myntra_pay, _marketing=marketing,
                        _return_ch=return_ch, _royalty=royalty,
-                       _slab_ok=True, _rate_source="Fix Rate")
+                       _slab_ok=True, _rate_source="Fix Rate", _fee_source="Fix Rate")
         elif rate_format == "v2":
             res = get_charges_from_slab_v2(rate_v2, brand, cat, SP)
             if res is None:
                 rec = dict(_GT=None,_V=None,_comm_rate=None,_comm_amt=None,_fixed_fee=None,
                            _total_charges=None,_gst=None,_myntra_payable=None,
                            _marketing=None,_return_ch=None,_royalty=None,
-                           _slab_ok=False,_rate_source="No Match")
+                           _slab_ok=False,_rate_source="No Match", _fee_source=None)
             else:
-                GT, comm_pct, comm_amt, fixed_fee, mkt_pct = res
+                GT, comm_pct, comm_amt, fixed_fee, mkt_pct, fee_source = res
                 V          = round(SP - GT, 2)
                 total_ch   = round(comm_amt + GT + fixed_fee, 2)
                 gst        = round((total_ch - GT) * GST_RATE, 2)
@@ -616,14 +653,15 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                            _fixed_fee=fixed_fee, _total_charges=total_ch, _gst=gst,
                            _myntra_payable=myntra_pay, _marketing=marketing,
                            _return_ch=return_ch, _royalty=royalty,
-                           _slab_ok=True, _rate_source="Slab v2", _mkt_source=mkt_source)
+                           _slab_ok=True, _rate_source="Slab v2", _mkt_source=mkt_source,
+                           _fee_source=fee_source)
         else:
             GT, V, comm_rate, comm_amt, fixed_fee = get_charges_from_slab(rates, brand, cat, SP)
             if GT is None:
                 rec = dict(_GT=None,_V=None,_comm_rate=None,_comm_amt=None,_fixed_fee=None,
                            _total_charges=None,_gst=None,_myntra_payable=None,
                            _marketing=None,_return_ch=None,_royalty=None,
-                           _slab_ok=False,_rate_source="No Match")
+                           _slab_ok=False,_rate_source="No Match", _fee_source=None)
             else:
                 total_ch   = round(comm_amt + GT + fixed_fee, 2)
                 gst        = round((total_ch - GT) * GST_RATE, 2)
@@ -633,7 +671,7 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                            _fixed_fee=fixed_fee, _total_charges=total_ch, _gst=gst,
                            _myntra_payable=myntra_pay, _marketing=marketing,
                            _return_ch=return_ch, _royalty=royalty,
-                           _slab_ok=True, _rate_source="Slab")
+                           _slab_ok=True, _rate_source="Slab", _fee_source="Fixed Fee")
         # Rebate is looked up independently of rate source (Fix Rate vs Slab):
         # matched purely on Brand + Style Id + the order/report date falling
         # inside the rebate window. It does not alter GT/Commission/Fixed Fee/
@@ -657,9 +695,9 @@ M_HEADERS = [
     "Commission Amount","GT Charges","Fixed Fee",
     "Total Charges","GST Amount","Myntra Payble Amount",
     "Rebate","Diffrence","Selling Price","Selling Price -GT Price",
-    "Date","Brand","Order Status","Rate Source",
+    "Date","Brand","Order Status","Rate Source","Fixed Fee Source",
 ]
-M_COL_W = [18,15,12,24,24,22,14,8,10,16,14,10,13,17,11,10,13,11,18,8,11,13,18,13,12,12,12]
+M_COL_W = [18,15,12,24,24,22,14,8,10,16,14,10,13,17,11,10,13,11,18,8,11,13,18,13,12,12,12,16]
 
 _M_HF = PatternFill("solid", fgColor="1F4E79")
 _M_YF = PatternFill("solid", fgColor="FCE4D6")
@@ -739,6 +777,7 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
                 SP,                             V,
                 report_date_str or "—",         row.get("brand",""),
                 row.get("order status",""),     row.get("_rate_source",""),
+                row.get("_fee_source",""),
             ]
             num_ci = {10,11,12,13,14,15,16,17,18,19,20,21,22,23}
             for ci, val in enumerate(vals, 1):
@@ -1209,7 +1248,8 @@ with tab_myntra:
 <b>Fix Rate:</b> Payable = SP − GT − Comm − Fee (GST embedded)<br>
 <b>Legacy Slab:</b> V=SP−GT · Comm=rate(V)×V · GST=(Comm+Fee)×18%<br>
 <b>New Slab (Commission/Fixed Fee/Marketing/GT sheets):</b> all brackets matched on SP directly ·
-Comm=rate×SP · GT=flat charge · Marketing=rate×SP (falls back to manual config if brand/category has no Marketing row) ·
+Comm=rate×SP · GT=flat charge · Fixed Fee=Incentivised Fixed Fee when present for the matched bracket, else Fixed Fee ·
+Marketing=rate×SP (falls back to manual config if brand/category has no Marketing row) ·
 Gender is ignored · GST=(Comm+Fee)×18%<br>
 <b>Rebate (optional 'Rebate' tab):</b> Brand + Style ID + Date window → Rebate ₹ is credited
 in its own column, on top of whichever calculation above applied.
@@ -1248,8 +1288,10 @@ Myntra Seller Orders export — <code>brand</code>, <code>article type</code>,
                     m_rate_v2, m_slab_issues = myntra_load_rate_v2(m_slab_bytes)
                 except Exception as e:
                     st.error(f"❌ Rate file error: {e}"); st.stop()
+            n_incentivised = int(m_rate_v2["fee"]["Incentivised Fixed Fee"].notna().sum())
             st.markdown('<div class="info-box-green">🆕 <b>New rate-card format detected</b> — '
-                        f'Commission ({len(m_rate_v2["commission"])} rows) · Fixed Fee ({len(m_rate_v2["fee"])} rows) · '
+                        f'Commission ({len(m_rate_v2["commission"])} rows) · Fixed Fee ({len(m_rate_v2["fee"])} rows, '
+                        f'{n_incentivised} with an Incentivised Fixed Fee override) · '
                         f'Marketing ({len(m_rate_v2["marketing"])} rows) · GT ({len(m_rate_v2["gt"])} rows). '
                         'All brackets matched on Selling Price; Gender ignored.</div>', unsafe_allow_html=True)
             # This file has no Replace Sku / PWN / Closed sheets by design — try anyway in case it does.
@@ -1389,6 +1431,7 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
         m_fix_rows = int((m_result["_rate_source"] == "Fix Rate").sum())
         m_rebate_rows  = int((m_result["_rebate"].fillna(0) != 0).sum()) if "_rebate" in m_result else 0
         m_rebate_total = round(m_result["_rebate"].fillna(0).sum(), 2) if "_rebate" in m_result else 0.0
+        m_incentivised_rows = int((m_result["_fee_source"] == "Incentivised Fixed Fee").sum()) if "_fee_source" in m_result else 0
 
         # ── KPIs ──────────────────────────────────────────────────────────────
         total_orders  = len(m_result)
@@ -1423,6 +1466,11 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
         if m_fix_rows > 0:
             st.markdown(f"""<br><div class="warn-box">
 🔒 <b>{m_fix_rows} orders</b> used Fix Rate — GT/Commission/Fixed Fee from Fix Rate sheet.</div>""",
+                unsafe_allow_html=True)
+        if m_incentivised_rows > 0:
+            st.markdown(f"""<br><div class="info-box">
+🎯 <b>{m_incentivised_rows} orders</b> used the <b>Incentivised Fixed Fee</b> instead of the regular Fixed Fee
+for their matched bracket.</div>""",
                 unsafe_allow_html=True)
         if m_rebate_rows > 0:
             st.markdown(f"""<br><div class="info-box">
@@ -1479,7 +1527,8 @@ in the Rebate column (GT/Commission/Fixed Fee/Payable unchanged).</div>""",
                 "seller sku code":"SKU","article type":"Category","order status":"Status",
                 "_source_file":"Source File","_rate_source":"Rate Source",
                 "final amount":"Selling Price ₹","_V":"SP−GT ₹","_comm_amt":"Commission ₹",
-                "_GT":"GT Charges ₹","_fixed_fee":"Fixed Fee ₹","_total_charges":"Total Charges ₹",
+                "_GT":"GT Charges ₹","_fixed_fee":"Fixed Fee ₹","_fee_source":"Fixed Fee Source",
+                "_total_charges":"Total Charges ₹",
                 "_gst":"GST ₹","_myntra_payable":"Myntra Payable ₹",
                 "_marketing":"Marketing ₹","_return_ch":"Return Charges ₹",
                 "_royalty":"Royalty ₹","_pwn":"PWN+10% ₹","_rebate":"Rebate ₹",
@@ -1560,7 +1609,8 @@ in the Rebate column (GT/Commission/Fixed Fee/Payable unchanged).</div>""",
             st.markdown("""<div class="info-box">One sheet per brand + <b>Summary</b> sheet.
 Column headers show the <b>actual rate</b> applied for each brand.<br>
 🟡 Amber = Fix Rate &nbsp;·&nbsp; 🟣 Purple = Rebate applied &nbsp;·&nbsp;
-⬜ White/Blue = Slab &nbsp;·&nbsp; 🟠 Orange PWN = fill manually.</div>""",
+⬜ White/Blue = Slab &nbsp;·&nbsp; 🟠 Orange PWN = fill manually.<br>
+"Fixed Fee Source" column shows whether Fixed Fee or Incentivised Fixed Fee was used.</div>""",
                 unsafe_allow_html=True)
 
         st.markdown("<br><br>", unsafe_allow_html=True)
