@@ -811,9 +811,26 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
 
             ws.cell(row=ri, column=13).value         = f'=IF(I{ri}="","",K{ri}+J{ri}+I{ri}+L{ri})'
             ws.cell(row=ri, column=13).number_format = "#,##0.00"
+
+            # Total Charges = Commission + GT + Fixed Fee — live formula
+            ws.cell(row=ri, column=17).value         = f'=IF(N{ri}="","",N{ri}+O{ri}+P{ri})'
+            ws.cell(row=ri, column=17).number_format = "#,##0.00"
+
+            # GST — only recompute for slab-based rows; Fix Rate keeps GST embedded
+            if not is_fix:
+                ws.cell(row=ri, column=18).value         = f'=IF(Q{ri}="","",ROUND((Q{ri}-O{ri})*0.18,2))'
+                ws.cell(row=ri, column=18).number_format = "#,##0.00"
+
+            # Myntra Payable = Selling Price - Total Charges - GST
+            ws.cell(row=ri, column=19).value         = f'=IF(V{ri}="","",V{ri}-Q{ri}-N(R{ri}))'
+            ws.cell(row=ri, column=19).number_format = "#,##0.00"
+
+            # Selling Price - GT Price
+            ws.cell(row=ri, column=23).value         = f'=IF(V{ri}="","",V{ri}-O{ri})'
+            ws.cell(row=ri, column=23).number_format = "#,##0.00"
+
             ws.cell(row=ri, column=21).value         = f'=IF(I{ri}="","",S{ri}-M{ri}+T{ri})'
             ws.cell(row=ri, column=21).number_format = "#,##0.00"
-
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = f"A1:{get_column_letter(len(M_HEADERS))}1"
         nr = len(bdf) + 3
