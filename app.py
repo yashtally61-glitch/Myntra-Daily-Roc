@@ -351,8 +351,9 @@ def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     GT = _lookup_v2_by_category(rate_v2["gt"], cat_key, "Lower Limit","Upper Limit", SP, "Commission Percentage")
     if GT is None:
         return None
+    V = round(SP - GT, 2)
     comm_pct = _lookup_v2(rate_v2["commission"], {"Brand": brand_str, "_cat_key": cat_key},
-                          "Lower Limit","Upper Limit", SP, "Commission Percentage")
+                          "Lower Limit","Upper Limit", V, "Commission Percentage")
     if comm_pct is None:
         return None
     fixed_fee, fee_source = _lookup_v2_fee_row(rate_v2["fee"], {"Brand": brand_str, "_cat_key": cat_key},
@@ -362,9 +363,8 @@ def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     mkt_pct = _lookup_v2(rate_v2["marketing"], {"Brand": brand_str, "_cat_key": cat_key},
                          "Lower Limit","Upper Limit", SP, "Seller Marketing Fee Percentage")
 
-    comm_amt = round(comm_pct / 100.0 * SP, 2)
+    comm_amt = round(comm_pct / 100.0 * V, 2)
     return GT, comm_pct, comm_amt, fixed_fee, mkt_pct, fee_source
-
 
 @st.cache_data(show_spinner=False)
 def myntra_load_sku_mapping(file_bytes):
