@@ -544,26 +544,34 @@ def _ok(x):
     return x is not None and pd.notna(x)
 
 
-def _pick_window(rows, d, allow_undated):
-    """Row whose [Start Date, End Date] window contains d.
-    allow_undated=True falls back to rows with no/partial dates (Fix Rate behaviour)."""
+def _pick_window(rows, d, allow_undated, sp=None):
+    """Pick the Fix Rate / Rebate row for a style.
+    1. keep rows whose [Start Date, End Date] contains d (Fix Rate may fall back to undated rows)
+    2. if several rows remain (same style listed once per 'Rate Card' price tier), choose the row whose
+       Recommended Price is closest to the order's selling price `sp`; a tie prefers 'Transfer Price for All'."""
     if not rows:
         return None
     if d is None:
-        return rows[0]
-    for r in rows:
-        if _ok(r["Start Date"]) and _ok(r["End Date"]) and r["Start Date"] <= d <= r["End Date"]:
-            return r
-    if allow_undated:
-        for r in rows:
-            if not _ok(r["Start Date"]) or not _ok(r["End Date"]):
-                return r
-    return None
+        cands = list(rows)
+    else:
+        cands = [r for r in rows if _ok(r["Start Date"]) and _ok(r["End Date"])
+                 and r["Start Date"] <= d <= r["End Date"]]
+        if not cands and allow_undated:
+            cands = [r for r in rows if not _ok(r["Start Date"]) or not _ok(r["End Date"])]
+    if not cands:
+        return None
+    if sp is not None and len(cands) > 1 and "Recommended Price" in cands[0]:
+        def _score(r):
+            rp = r.get("Recommended Price")
+            gap = abs(float(rp) - sp) if _ok(rp) else 1e9
+            return (gap, 0 if "all" in str(r.get("Rate Card") or "").lower() else 1)
+        return min(cands, key=_score)
+    return cands[0]
 
 
 def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                      fix_df=None, rebate_df=None, report_date=None, brand_filter=None, brand_cfg=None,
-                     rate_format="legacy", rate_v2=None):
+                     rate_format="legacy", rate_v2=None, order_date_col=None):
     df = df.copy()
     df["brand"]        = df["brand"].astype(str).str.strip()
     df["article type"] = df["article type"].astype(str).str.strip()
@@ -580,7 +588,7 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
         for r in rebate_df.to_dict("records"):
             reb_idx.setdefault((r["Brand Name"], int(r["Style Id"])), []).append(r)
 
-    slab_cache, fix_cache, reb_cache, pwn_cache = {}, {}, {}, {}
+    slab_cache, fix_cache, reb_cache, pwn_cache, date_cache = {}, {}, {}, {}, {}
     records = []
 
     for row in df.to_dict("records"):
@@ -593,10 +601,20 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
         try:   sid_i = int(float(sid))
         except Exception: sid_i = None
 
-        # Fix Rate match (cached per brand + style)
-        fk = (brand, sid_i)
+        # Order date: from the chosen CSV column if given (falls back to Report Date)
+        od = report_date
+        if order_date_col and order_date_col in row:
+            raw = row.get(order_date_col)
+            rk = str(raw)
+            if rk not in date_cache:
+                date_cache[rk] = _parse_date_cell(raw)
+            od = date_cache[rk] or report_date
+
+        # Fix Rate match (cached per brand + style + date + price)
+        bk = (brand, sid_i)
+        fk = (brand, sid_i, od, round(SP, 2))
         if fk not in fix_cache:
-            fix_cache[fk] = _pick_window(fix_idx.get(fk), report_date, True) if sid_i is not None else None
+            fix_cache[fk] = _pick_window(fix_idx.get(bk), od, True, SP) if sid_i is not None else None
         fix_row = fix_cache[fk]
 
         if fix_row is not None:
@@ -667,10 +685,12 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
             rec["_rec_used"]   = False
 
         # Rebate: independent of rate source; matched on Brand + Style Id + date window.
-        if fk not in reb_cache:
-            rr = _pick_window(reb_idx.get(fk), report_date, False) if sid_i is not None else None
-            reb_cache[fk] = round(float(rr["Rebate"]), 2) if rr is not None else 0.0
-        rec["_rebate"] = reb_cache[fk]
+        rk2 = (brand, sid_i, od)
+        if rk2 not in reb_cache:
+            rr = _pick_window(reb_idx.get(bk), od, False) if sid_i is not None else None
+            reb_cache[rk2] = round(float(rr["Rebate"]), 2) if rr is not None else 0.0
+        rec["_rebate"] = reb_cache[rk2]
+        rec["_order_date"] = str(od) if od else ""
 
         pk = (row.get("seller sku code", ""), row.get("myntra sku code", ""))
         if pk not in pwn_cache:
@@ -685,11 +705,11 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
 @st.cache_data(show_spinner=False)
 def myntra_reconcile_cached(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                             fix_df, rebate_df, report_date, brand_filter, brand_cfg,
-                            rate_format, rate_v2):
+                            rate_format, rate_v2, order_date_col=None):
     return myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                             fix_df=fix_df, rebate_df=rebate_df, report_date=report_date,
                             brand_filter=brand_filter, brand_cfg=brand_cfg,
-                            rate_format=rate_format, rate_v2=rate_v2)
+                            rate_format=rate_format, rate_v2=rate_v2, order_date_col=order_date_col)
 
 
 # ── Myntra Excel Export ───────────────────────────────────────────────────────
@@ -783,7 +803,7 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
                 gst_v if gst_v else None,       row.get("_myntra_payable"),
                 rebate_v,                       None,
                 SP,                             V,
-                report_date_str or "—",         row.get("brand",""),
+                (row.get("_order_date") or report_date_str or "—"), row.get("brand",""),
                 row.get("order status",""),     row.get("_rate_source",""),
                 row.get("_fee_source",""),
                 row.get("_collection"),
@@ -1239,12 +1259,13 @@ with tab_myntra:
             "④ SKU Mapping (optional — Replace Sku / Price We Need / Closed)",
             type=["xlsx"], key="m_map")
 
-    m_col_date, m_col_brand = st.columns([1, 2])
+    m_col_date, m_col_dcol, m_col_brand = st.columns([1, 1.3, 2])
     with m_col_date:
         m_report_date = st.date_input("Report Date", value=datetime.today().date(), key="m_date")
     with m_col_brand:
         m_brand_filter = []
         m_csv_bytes = []
+        m_date_col = None
         if m_csv_files:
             try:
                 # CSVs are read ONCE (cached) and reused below
@@ -1252,6 +1273,11 @@ with tab_myntra:
                 _tmp = myntra_load_csv(m_csv_bytes, [f.name for f in m_csv_files])
                 _tmp["brand"] = _tmp["brand"].astype(str).str.strip()
                 _all_b = sorted(_tmp["brand"].unique().tolist())
+                _date_opts = ["(use Report Date)"] + [c for c in _tmp.columns if not c.startswith("_")]
+                _guess = next((i for i, c in enumerate(_date_opts) if any(k in c.lower() for k in ("created", "order date", "order_date"))), 0)
+                with m_col_dcol:
+                    _dc = st.selectbox("Order date column (for Fix Rate / Rebate windows)", _date_opts, index=_guess, key="m_date_col")
+                m_date_col = None if _dc == "(use Report Date)" else _dc
                 m_brand_filter = st.multiselect("Filter by Brand", options=_all_b,
                                                 default=_all_b, key="m_brand_filter")
             except Exception:
@@ -1440,7 +1466,7 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
                 m_rates, m_orders_df, m_oms_map, m_yrn_map, m_pwn_map, m_closed_map,
                 m_fix_df, m_rebate_df, m_report_date,
                 m_brand_filter if m_brand_filter else None, m_brand_cfg,
-                m_rate_format, m_rate_v2)
+                m_rate_format, m_rate_v2, m_date_col)
         m_ok_df    = m_result[m_result["_slab_ok"] == True]
         m_bad_df   = m_result[m_result["_slab_ok"] == False]
         m_fix_rows = int((m_result["_rate_source"] == "Fix Rate").sum())
