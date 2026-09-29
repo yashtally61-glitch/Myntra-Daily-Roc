@@ -102,6 +102,41 @@ REQUIRED_RATE_COLS = [
     "Lower Limit Fixed Fee", "Upper Limit Fixed Fee", "Fix Fee",
 ]
 
+# ── Saved brand charge defaults (auto-populate Brand Charges Configuration) ──
+import json, os
+BRAND_CFG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brand_config.json")
+_SEED_BRAND_CFG = {
+    "Akiko":        {"mkt_type": "%", "mkt_val": 3.0, "return": 45.0, "roy_type": "%",      "roy_val": 1.0},
+    "DressBerry":   {"mkt_type": "%", "mkt_val": 4.0, "return": 40.0, "roy_type": "Flat ₹", "roy_val": 0.0},
+    "HERE&NOW":     {"mkt_type": "%", "mkt_val": 3.0, "return": 45.0, "roy_type": "%",      "roy_val": 1.0},
+    "IKRASS":       {"mkt_type": "%", "mkt_val": 3.0, "return": 80.0, "roy_type": "%",      "roy_val": 1.0},
+    "KALINI":       {"mkt_type": "%", "mkt_val": 3.0, "return": 80.0, "roy_type": "%",      "roy_val": 1.0},
+    "Sztori":       {"mkt_type": "%", "mkt_val": 3.0, "return": 45.0, "roy_type": "%",      "roy_val": 1.0},
+    "YASH GALLERY": {"mkt_type": "%", "mkt_val": 4.0, "return": 80.0, "roy_type": "Flat ₹", "roy_val": 0.0},
+}
+
+
+def load_brand_defaults():
+    """Built-in seed table, overridden by anything saved in brand_config.json."""
+    cfg = {k: dict(v) for k, v in _SEED_BRAND_CFG.items()}
+    try:
+        if os.path.exists(BRAND_CFG_FILE):
+            with open(BRAND_CFG_FILE, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+            for b, v in saved.items():
+                cfg[b] = {**cfg.get(b, {}), **v}
+    except Exception:
+        pass
+    return cfg
+
+
+def save_brand_defaults(new_cfg):
+    cur = load_brand_defaults()
+    cur.update(new_cfg)
+    with open(BRAND_CFG_FILE, "w", encoding="utf-8") as fh:
+        json.dump(cur, fh, ensure_ascii=False, indent=2)
+
+
 _thin_blue  = Side(style="thin", color="B8CCE4")
 _thin_green = Side(style="thin", color="BBF7D0")
 
@@ -1426,6 +1461,8 @@ Set <b>Marketing</b>, <b>Return Charges</b> and <b>Royalty</b> per brand.
 Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", unsafe_allow_html=True)
 
             m_brand_cfg = {}
+            _saved_cfg = load_brand_defaults()
+            _TYPES = ["%", "Flat ₹"]
             hcols = st.columns([1.8,1.4,1.3,1.5,1.4,1.3])
             for h,hc in zip(["Brand","Marketing Type","Marketing Value",
                               "Return Charges (₹)","Royalty Type","Royalty Value"], hcols):
@@ -1433,21 +1470,22 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
             st.markdown("<hr style='margin:.3rem 0 .6rem 0;border-color:#e2e8f0'>", unsafe_allow_html=True)
 
             for brand in m_brands_in_data:
+                _d = _saved_cfg.get(brand, {})
                 cols = st.columns([1.8,1.4,1.3,1.5,1.4,1.3])
                 with cols[0]:
                     st.markdown(f"<div style='padding:.45rem 0;font-weight:600;color:#1e293b'>{brand}</div>", unsafe_allow_html=True)
                 with cols[1]:
-                    mkt_type = st.selectbox("mkt_type",["%","Flat ₹"], key=f"m_mkt_type_{brand}", label_visibility="collapsed")
+                    mkt_type = st.selectbox("mkt_type",_TYPES, index=_TYPES.index(_d.get("mkt_type", DEFAULT_MARKETING_TYPE)) if _d.get("mkt_type", DEFAULT_MARKETING_TYPE) in _TYPES else 0, key=f"m_mkt_type_{brand}", label_visibility="collapsed")
                 with cols[2]:
-                    mkt_val  = st.number_input("mkt_val", min_value=0.0, value=DEFAULT_MARKETING_VALUE,
+                    mkt_val  = st.number_input("mkt_val", min_value=0.0, value=float(_d.get("mkt_val", DEFAULT_MARKETING_VALUE)),
                                                step=0.5, format="%.2f", key=f"m_mkt_val_{brand}", label_visibility="collapsed")
                 with cols[3]:
-                    ret_ch   = st.number_input("return", min_value=0.0, value=DEFAULT_RETURN_CHARGES,
+                    ret_ch   = st.number_input("return", min_value=0.0, value=float(_d.get("return", DEFAULT_RETURN_CHARGES)),
                                                step=1.0, format="%.2f", key=f"m_ret_{brand}", label_visibility="collapsed")
                 with cols[4]:
-                    roy_type = st.selectbox("roy_type",["%","Flat ₹"], key=f"m_roy_type_{brand}", label_visibility="collapsed")
+                    roy_type = st.selectbox("roy_type",_TYPES, index=_TYPES.index(_d.get("roy_type", DEFAULT_ROYALTY_TYPE)) if _d.get("roy_type", DEFAULT_ROYALTY_TYPE) in _TYPES else 0, key=f"m_roy_type_{brand}", label_visibility="collapsed")
                 with cols[5]:
-                    roy_val  = st.number_input("roy_val", min_value=0.0, value=DEFAULT_ROYALTY_VALUE,
+                    roy_val  = st.number_input("roy_val", min_value=0.0, value=float(_d.get("roy_val", DEFAULT_ROYALTY_VALUE)),
                                                step=0.1, format="%.2f", key=f"m_roy_val_{brand}", label_visibility="collapsed")
                 m_brand_cfg[brand] = {"mkt_type":mkt_type,"mkt_val":mkt_val,"return":ret_ch,"roy_type":roy_type,"roy_val":roy_val}
 
@@ -1459,6 +1497,14 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
             if preview_rows:
                 st.markdown("**Current configuration:**")
                 st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
+
+            if st.button("💾 Save as default", key="m_save_brand_cfg"):
+                try:
+                    save_brand_defaults(m_brand_cfg)
+                    st.success("Saved — these values will auto-fill next time. "
+                               f"({len(m_brand_cfg)} brand(s) written to brand_config.json)")
+                except Exception as e:
+                    st.warning(f"Could not save brand_config.json: {e}")
 
         # ── Reconcile (cached) ────────────────────────────────────────────────
         with st.spinner("Reconciling…"):
