@@ -107,12 +107,7 @@ _thin_green = Side(style="thin", color="BBF7D0")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-#  ███╗   ███╗██╗   ██╗███╗   ██╗████████╗██████╗  █████╗
-#  ████╗ ████║╚██╗ ██╔╝████╗  ██║╚══██╔══╝██╔══██╗██╔══██╗
-#  ██╔████╔██║ ╚████╔╝ ██╔██╗ ██║   ██║   ██████╔╝███████║
-#  ██║╚██╔╝██║  ╚██╔╝  ██║╚██╗██║   ██║   ██╔══██╗██╔══██║
-#  ██║ ╚═╝ ██║   ██║   ██║ ╚████║   ██║   ██║  ██║██║  ██║
-#  ╚═╝     ╚═╝   ╚═╝   ╚═╝  ╚═══╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝  SECTION
+#  MYNTRA SECTION
 # ═════════════════════════════════════════════════════════════════════════════
 
 def compute_brand_charges(brand, SP, V, brand_cfg):
@@ -160,19 +155,12 @@ def validate_slab_ranges(rates):
 
 
 # ── Myntra Rate Card v2 (Commission / Fixed Fee / Seller Marketing / GT sheets) ─
-# New Myntra rate-card format: instead of one combined "Rates" sheet, brackets
-# now live in 4 separate sheets, each keyed by Brand + Article Type (+ Gender).
-# Per user instruction: Gender is ignored (Orders CSV has no Gender column) and
-# every Lower/Upper Limit bracket is matched against Selling Price (SP) directly
-# — not SP-minus-GT like the old "V" based commission slab.
+# Gender is ignored (Orders CSV has no Gender column) and every Lower/Upper
+# Limit bracket is matched against Selling Price (SP) directly.
 V2_REQUIRED_SHEETS = {"Commission", "Fixed Fee", "Seller Marketing", "GT"}
 
 
 def validate_v2_slab(df, group_cols, lo_col, hi_col, val_col, label):
-    """Generic bracket validator for the v2 sheets. Because Gender is ignored,
-    the same Brand+Category(+bracket) can legitimately appear multiple times
-    (once per Gender) — if those rows disagree on the value, that's a real
-    conflict worth flagging since only one of them will be used."""
     issues = []
     if df is None or df.empty:
         return issues
@@ -229,9 +217,6 @@ def myntra_load_rate_v2(file_bytes):
     mkt  = _sheet_df("Seller Marketing", ["Brand","Article Type","Lower Limit","Upper Limit","Seller Marketing Fee Percentage"])
     gt   = _sheet_df("GT",               ["Article Type","Lower Limit","Upper Limit","Commission Percentage"])
 
-    # "Incentivised Fixed Fee" is an optional column on the Fixed Fee sheet.
-    # When present and non-blank for a matched bracket, it takes priority over
-    # the plain "Fixed Fee" value for that bracket (see get_charges_from_slab_v2).
     if "Incentivised Fixed Fee" not in fee.columns:
         fee["Incentivised Fixed Fee"] = np.nan
 
@@ -274,13 +259,7 @@ def _lookup_v2(df, filters, lo_col, hi_col, val, val_col):
 
 
 def _lookup_v2_fee_row(df, filters, lo_col, hi_col, val):
-    """Fixed Fee lookup with Incentivised Fixed Fee priority.
-
-    Matches the bracket the same way _lookup_v2 does, then for that single
-    matched row: if 'Incentivised Fixed Fee' has a real value, use it; otherwise
-    fall back to the plain 'Fixed Fee' value from the same row. Returns
-    (fixed_fee_value, source_label) or (None, None) if nothing matched.
-    """
+    """Fixed Fee lookup with Incentivised Fixed Fee priority."""
     sub = df
     for c, v in filters.items():
         sub = sub[sub[c] == v]
@@ -303,8 +282,6 @@ def _lookup_v2_fee_row(df, filters, lo_col, hi_col, val):
 
 
 def _lookup_v2_by_category(df, cat_key, lo_col, hi_col, val, val_col):
-    """Looks up a bracket value filtered by Article Type (_cat_key) only —
-    used for GT, which doesn't vary by Brand."""
     sub = df[df["_cat_key"] == cat_key]
     if sub.empty:
         return None
@@ -317,26 +294,10 @@ def _lookup_v2_by_category(df, cat_key, lo_col, hi_col, val, val_col):
     return float(m.iloc[0][val_col])
 
 
-def _lookup_v2_global(df, lo_col, hi_col, val, val_col):
-    """Like _lookup_v2 but ignores Brand/Article Type entirely — used for GT,
-    which is one universal SP-bracket schedule shared across every brand and
-    category, not something that needs to be matched per Article Type."""
-    valid = df[df[lo_col].notna() & df[hi_col].notna()]
-    m = valid[(valid[lo_col] <= val) & (valid[hi_col] > val)]
-    if m.empty:
-        m = valid[(valid[lo_col] <= val) & (valid[hi_col] >= val)]
-    if m.empty:
-        return None
-    return float(m.iloc[0][val_col])
-
 def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     """GT/Commission/Fixed Fee brackets are matched on SP directly (not V).
-    Gender is ignored — if multiple Gender rows conflict for the same bracket,
-    the first one found is used (flagged as GENDER_CONFLICT during load).
-    Marketing may legitimately be missing (brand not in the Marketing sheet)
-    — caller falls back to the manual Brand Charges Configuration in that case.
-    Fixed Fee: if the matched bracket has an 'Incentivised Fixed Fee' value,
-    that value is used instead of the plain 'Fixed Fee' for that bracket."""
+    Gender is ignored. Marketing may be missing (caller falls back to manual config).
+    Fixed Fee: Incentivised Fixed Fee wins over plain Fixed Fee when present."""
     try:
         brand_str = str(brand).strip()
         cat_key   = str(cat).strip().lower()
@@ -366,11 +327,10 @@ def get_charges_from_slab_v2(rate_v2, brand, cat, SP):
     comm_amt = round(comm_pct / 100.0 * V, 2)
     return GT, comm_pct, comm_amt, fixed_fee, mkt_pct, fee_source
 
+
 @st.cache_data(show_spinner=False)
 def myntra_load_sku_mapping(file_bytes):
-    """Extracts Replace Sku / Price We Need / Closed sheets from any workbook
-    that has them — used standalone since the new rate-card format no longer
-    bundles these SKU-mapping sheets alongside the rates."""
+    """Extracts Replace Sku / Price We Need / Closed sheets from any workbook that has them."""
     import openpyxl
     wb = openpyxl.load_workbook(BytesIO(file_bytes), data_only=True)
     oms_map, yrn_map = {}, {}
@@ -459,10 +419,10 @@ def _parse_date_cell(v):
 
 @st.cache_data(show_spinner=False)
 def myntra_load_fix_rate(file_bytes):
-    """Loads the 'Fix Rate' sheet (style-level rate overrides) and, if present,
-    the 'Rebate' sheet (style-level rebate amounts for a date window) from the
-    same workbook. Returns (fix_df, rebate_df) — rebate_df is empty if the
-    workbook has no 'Rebate' tab."""
+    """Loads the 'Fix Rate' sheet (style-level overrides) and, if present, the
+    'Rebate' sheet. Fix Rate now also supports 'Recommended Price' (the seller
+    price used as the base for GT / Commission / Fixed Fee / Collection Cost)
+    and 'Collection Cost'. Returns (fix_df, rebate_df)."""
     import openpyxl
     wb  = openpyxl.load_workbook(BytesIO(file_bytes), data_only=True)
 
@@ -484,6 +444,11 @@ def myntra_load_fix_rate(file_bytes):
         df["GT Charge"]  = pd.to_numeric(df["GT Charge"],  errors="coerce").fillna(0)
         df["Commission"] = pd.to_numeric(df["Commission"], errors="coerce").fillna(0)
         df["Fixed fee"]  = pd.to_numeric(df["Fixed fee"],  errors="coerce").fillna(0)
+        for _c in ("Recommended Price", "Collection Cost"):
+            if _c not in df.columns:
+                df[_c] = np.nan
+        df["Recommended Price"] = pd.to_numeric(df["Recommended Price"], errors="coerce")
+        df["Collection Cost"]   = pd.to_numeric(df["Collection Cost"],   errors="coerce").fillna(0)
         df["Start Date"] = df["Start Date"].apply(_parse_date_cell)
         df["End Date"]   = df["End Date"].apply(_parse_date_cell)
         fix_df = df[df["Style Id"].notna()].reset_index(drop=True)
@@ -564,46 +529,6 @@ def get_charges_from_slab(rates, brand, cat, SP):
     return GT, V, comm_rate, comm_amt, fixed_fee
 
 
-def get_fix_rate_row(fix_df, brand, style_id, order_date):
-    if fix_df is None or fix_df.empty: return None
-    try:   sid = int(float(style_id))
-    except: return None
-    sub = fix_df[(fix_df["Brand Name"] == brand) & (fix_df["Style Id"] == sid)]
-    if sub.empty: return None
-    if order_date is not None:
-        dated = sub[sub["Start Date"].notna() & sub["End Date"].notna() &
-                    (sub["Start Date"] <= order_date) & (sub["End Date"] >= order_date)]
-        if not dated.empty: return dated.iloc[0]
-        undated = sub[sub["Start Date"].isna() | sub["End Date"].isna()]
-        if not undated.empty: return undated.iloc[0]
-        return None
-    return sub.iloc[0]
-
-
-def get_rebate_amount(rebate_df, brand, style_id, order_date):
-    """Looks up the Rebate sheet by Brand Name + Style Id, and only applies the
-    rebate if order_date falls inside that row's [Start Date, End Date] window.
-    Returns 0.0 when there's no rebate tab, no matching brand/style, or the
-    order date is outside every listed window."""
-    if rebate_df is None or rebate_df.empty:
-        return 0.0
-    try:
-        sid = int(float(style_id))
-    except Exception:
-        return 0.0
-    brand_str = str(brand).strip()
-    sub = rebate_df[(rebate_df["Brand Name"] == brand_str) & (rebate_df["Style Id"] == sid)]
-    if sub.empty:
-        return 0.0
-    if order_date is not None:
-        dated = sub[sub["Start Date"].notna() & sub["End Date"].notna() &
-                    (sub["Start Date"] <= order_date) & (sub["End Date"] >= order_date)]
-        if not dated.empty:
-            return round(float(dated.iloc[0]["Rebate"]), 2)
-        return 0.0
-    return round(float(sub.iloc[0]["Rebate"]), 2)
-
-
 def myntra_get_pwn(oms_map, yrn_map, pwn_map, closed_map, seller_sku, myntra_sku=""):
     key     = str(seller_sku).strip()
     mkey    = str(myntra_sku).strip()
@@ -615,41 +540,99 @@ def myntra_get_pwn(oms_map, yrn_map, pwn_map, closed_map, seller_sku, myntra_sku
     return None, oms_sku, None
 
 
+def _ok(x):
+    return x is not None and pd.notna(x)
+
+
+def _pick_window(rows, d, allow_undated):
+    """Row whose [Start Date, End Date] window contains d.
+    allow_undated=True falls back to rows with no/partial dates (Fix Rate behaviour)."""
+    if not rows:
+        return None
+    if d is None:
+        return rows[0]
+    for r in rows:
+        if _ok(r["Start Date"]) and _ok(r["End Date"]) and r["Start Date"] <= d <= r["End Date"]:
+            return r
+    if allow_undated:
+        for r in rows:
+            if not _ok(r["Start Date"]) or not _ok(r["End Date"]):
+                return r
+    return None
+
+
 def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                      fix_df=None, rebate_df=None, report_date=None, brand_filter=None, brand_cfg=None,
                      rate_format="legacy", rate_v2=None):
     df = df.copy()
     df["brand"]        = df["brand"].astype(str).str.strip()
     df["article type"] = df["article type"].astype(str).str.strip()
-    if brand_filter: df = df[df["brand"].isin(brand_filter)].copy()
-    if brand_cfg is None: brand_cfg = {}
+    if brand_filter:
+        df = df[df["brand"].isin(brand_filter)].copy()
+    brand_cfg = brand_cfg or {}
+
+    # Pre-index Fix Rate / Rebate once (was: re-filtering a DataFrame per order)
+    fix_idx, reb_idx = {}, {}
+    if fix_df is not None and not fix_df.empty:
+        for r in fix_df.to_dict("records"):
+            fix_idx.setdefault((r["Brand Name"], int(r["Style Id"])), []).append(r)
+    if rebate_df is not None and not rebate_df.empty:
+        for r in rebate_df.to_dict("records"):
+            reb_idx.setdefault((r["Brand Name"], int(r["Style Id"])), []).append(r)
+
+    slab_cache, fix_cache, reb_cache, pwn_cache = {}, {}, {}, {}
     records = []
-    for _, row in df.iterrows():
-        try:   SP = float(row["final amount"])
-        except: SP = 0.0
-        brand = str(row.get("brand","") or "").strip()
-        cat   = str(row.get("article type","") or "").strip()
+
+    for row in df.to_dict("records"):
+        try:   SP = float(row.get("final amount"))
+        except Exception: SP = 0.0
+        if pd.isna(SP): SP = 0.0
+        brand = str(row.get("brand", "") or "").strip()
+        cat   = str(row.get("article type", "") or "").strip()
         sid   = row.get("style id", None)
-        fix_row = get_fix_rate_row(fix_df, brand, sid, report_date)
+        try:   sid_i = int(float(sid))
+        except Exception: sid_i = None
+
+        # Fix Rate match (cached per brand + style)
+        fk = (brand, sid_i)
+        if fk not in fix_cache:
+            fix_cache[fk] = _pick_window(fix_idx.get(fk), report_date, True) if sid_i is not None else None
+        fix_row = fix_cache[fk]
+
         if fix_row is not None:
-            GT = float(fix_row["GT Charge"]); comm_amt = float(fix_row["Commission"])
-            fixed_fee = float(fix_row["Fixed fee"]); V = round(SP - GT, 2)
-            total_ch  = round(comm_amt + GT + fixed_fee, 2)
-            myntra_pay = round(SP - total_ch, 2)
-            marketing, return_ch, royalty = compute_brand_charges(brand, SP, V, brand_cfg)
+            # Recommended Price (seller price) is the base for every charge on this row.
+            rp       = fix_row.get("Recommended Price")
+            rec_used = _ok(rp) and float(rp) > 0
+            base     = round(float(rp), 2) if rec_used else SP
+            GT        = float(fix_row["GT Charge"])
+            comm_amt  = float(fix_row["Commission"])
+            fixed_fee = float(fix_row["Fixed fee"])
+            coll      = float(fix_row.get("Collection Cost") or 0)
+            V          = round(base - GT, 2)
+            total_ch   = round(comm_amt + GT + fixed_fee + coll, 2)
+            myntra_pay = round(base - total_ch, 2)
+            marketing, return_ch, royalty = compute_brand_charges(brand, base, V, brand_cfg)
             rec = dict(_GT=GT, _V=V, _comm_rate=None, _comm_amt=comm_amt,
-                       _fixed_fee=fixed_fee, _total_charges=total_ch, _gst=0.0,
+                       _fixed_fee=fixed_fee, _collection=coll, _total_charges=total_ch, _gst=0.0,
                        _myntra_payable=myntra_pay, _marketing=marketing,
                        _return_ch=return_ch, _royalty=royalty,
+                       _base_price=base, _rec_used=rec_used,
                        _slab_ok=True, _rate_source="Fix Rate", _fee_source="Fix Rate")
-        elif rate_format == "v2":
-            res = get_charges_from_slab_v2(rate_v2, brand, cat, SP)
-            if res is None:
+        else:
+            sk = (brand, cat, SP)
+            if sk not in slab_cache:
+                if rate_format == "v2":
+                    slab_cache[sk] = get_charges_from_slab_v2(rate_v2, brand, cat, SP)
+                else:
+                    slab_cache[sk] = get_charges_from_slab(rates, brand, cat, SP)
+            res = slab_cache[sk]
+            bad = (res is None) if rate_format == "v2" else (res[0] is None)
+            if bad:
                 rec = dict(_GT=None,_V=None,_comm_rate=None,_comm_amt=None,_fixed_fee=None,
                            _total_charges=None,_gst=None,_myntra_payable=None,
                            _marketing=None,_return_ch=None,_royalty=None,
-                           _slab_ok=False,_rate_source="No Match", _fee_source=None)
-            else:
+                           _slab_ok=False,_rate_source="No Match",_fee_source=None)
+            elif rate_format == "v2":
                 GT, comm_pct, comm_amt, fixed_fee, mkt_pct, fee_source = res
                 V          = round(SP - GT, 2)
                 total_ch   = round(comm_amt + GT + fixed_fee, 2)
@@ -668,14 +651,8 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                            _return_ch=return_ch, _royalty=royalty,
                            _slab_ok=True, _rate_source="Slab v2", _mkt_source=mkt_source,
                            _fee_source=fee_source)
-        else:
-            GT, V, comm_rate, comm_amt, fixed_fee = get_charges_from_slab(rates, brand, cat, SP)
-            if GT is None:
-                rec = dict(_GT=None,_V=None,_comm_rate=None,_comm_amt=None,_fixed_fee=None,
-                           _total_charges=None,_gst=None,_myntra_payable=None,
-                           _marketing=None,_return_ch=None,_royalty=None,
-                           _slab_ok=False,_rate_source="No Match", _fee_source=None)
             else:
+                GT, V, comm_rate, comm_amt, fixed_fee = res
                 total_ch   = round(comm_amt + GT + fixed_fee, 2)
                 gst        = round((total_ch - GT) * GST_RATE, 2)
                 myntra_pay = round(SP - total_ch - gst, 2)
@@ -685,18 +662,34 @@ def myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
                            _myntra_payable=myntra_pay, _marketing=marketing,
                            _return_ch=return_ch, _royalty=royalty,
                            _slab_ok=True, _rate_source="Slab", _fee_source="Fixed Fee")
-        # Rebate is looked up independently of rate source (Fix Rate vs Slab):
-        # matched purely on Brand + Style Id + the order/report date falling
-        # inside the rebate window. It does not alter GT/Commission/Fixed Fee/
-        # GST/Payable — those keep exactly the same calculation as before.
-        rec["_rebate"] = get_rebate_amount(rebate_df, brand, sid, report_date)
-        pwn_price, oms_sku, pwn_source = myntra_get_pwn(
-            oms_map, yrn_map, pwn_map, closed_map,
-            row.get("seller sku code",""), row.get("myntra sku code",""))
-        rec["_pwn"] = pwn_price; rec["_oms_sku"] = oms_sku; rec["_pwn_source"] = pwn_source
+            rec["_collection"] = 0.0
+            rec["_base_price"] = SP
+            rec["_rec_used"]   = False
+
+        # Rebate: independent of rate source; matched on Brand + Style Id + date window.
+        if fk not in reb_cache:
+            rr = _pick_window(reb_idx.get(fk), report_date, False) if sid_i is not None else None
+            reb_cache[fk] = round(float(rr["Rebate"]), 2) if rr is not None else 0.0
+        rec["_rebate"] = reb_cache[fk]
+
+        pk = (row.get("seller sku code", ""), row.get("myntra sku code", ""))
+        if pk not in pwn_cache:
+            pwn_cache[pk] = myntra_get_pwn(oms_map, yrn_map, pwn_map, closed_map, pk[0], pk[1])
+        rec["_pwn"], rec["_oms_sku"], rec["_pwn_source"] = pwn_cache[pk]
         records.append(rec)
-    enrich = pd.DataFrame(records, index=df.index)
-    return pd.concat([df.reset_index(drop=True), enrich.reset_index(drop=True)], axis=1)
+
+    enrich = pd.DataFrame(records)
+    return pd.concat([df.reset_index(drop=True), enrich], axis=1)
+
+
+@st.cache_data(show_spinner=False)
+def myntra_reconcile_cached(rates, df, oms_map, yrn_map, pwn_map, closed_map,
+                            fix_df, rebate_df, report_date, brand_filter, brand_cfg,
+                            rate_format, rate_v2):
+    return myntra_reconcile(rates, df, oms_map, yrn_map, pwn_map, closed_map,
+                            fix_df=fix_df, rebate_df=rebate_df, report_date=report_date,
+                            brand_filter=brand_filter, brand_cfg=brand_cfg,
+                            rate_format=rate_format, rate_v2=rate_v2)
 
 
 # ── Myntra Excel Export ───────────────────────────────────────────────────────
@@ -709,8 +702,9 @@ M_HEADERS = [
     "Total Charges","GST Amount","Myntra Payble Amount",
     "Rebate","Diffrence","Selling Price","Selling Price -GT Price",
     "Date","Brand","Order Status","Rate Source","Fixed Fee Source",
+    "Collection Cost","Recommended Price",
 ]
-M_COL_W = [18,15,12,24,24,22,14,8,10,16,14,10,13,17,11,10,13,11,18,8,11,13,18,13,12,12,12,16]
+M_COL_W = [18,15,12,24,24,22,14,8,10,16,14,10,13,17,11,10,13,11,18,8,11,13,18,13,12,12,12,16,15,17]
 
 _M_HF = PatternFill("solid", fgColor="1F4E79")
 _M_YF = PatternFill("solid", fgColor="FCE4D6")
@@ -767,6 +761,7 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
 
         for ri, (_, row) in enumerate(bdf.iterrows(), 2):
             is_fix    = row.get("_rate_source") == "Fix Rate"
+            rec_used  = bool(row.get("_rec_used")) if pd.notna(row.get("_rec_used")) else False
             rebate_v  = row.get("_rebate", 0) or 0
             has_rebate= rebate_v not in (0, 0.0, None)
             alt    = _M_RF if has_rebate else (_M_AF if is_fix else (_M_A1 if ri % 2 == 0 else _M_A2))
@@ -791,8 +786,10 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
                 report_date_str or "—",         row.get("brand",""),
                 row.get("order status",""),     row.get("_rate_source",""),
                 row.get("_fee_source",""),
+                row.get("_collection"),
+                row.get("_base_price") if rec_used else None,
             ]
-            num_ci = {10,11,12,13,14,15,16,17,18,19,20,21,22,23}
+            num_ci = {10,11,12,13,14,15,16,17,18,19,20,21,22,23,29,30}
             for ci, val in enumerate(vals, 1):
                 if ci == 9:
                     _mcell(ws, ri, ci, val,
@@ -809,11 +806,14 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
                     fmt = "#,##0.00" if ci in num_ci else ("#,##0" if ci == 8 else None)
                     _mcell(ws, ri, ci, val, alt, rfont, fmt)
 
+            # Base price column: Recommended Price (AD) when used on a Fix Rate row, else Selling Price (V)
+            base_ref = f"AD{ri}" if rec_used else f"V{ri}"
+
             ws.cell(row=ri, column=13).value         = f'=IF(I{ri}="","",K{ri}+J{ri}+I{ri}+L{ri})'
             ws.cell(row=ri, column=13).number_format = "#,##0.00"
 
-            # Total Charges = Commission + GT + Fixed Fee — live formula
-            ws.cell(row=ri, column=17).value         = f'=IF(N{ri}="","",N{ri}+O{ri}+P{ri})'
+            # Total Charges = Commission + GT + Fixed Fee + Collection Cost
+            ws.cell(row=ri, column=17).value         = f'=IF(N{ri}="","",N{ri}+O{ri}+P{ri}+N(AC{ri}))'
             ws.cell(row=ri, column=17).number_format = "#,##0.00"
 
             # GST — only recompute for slab-based rows; Fix Rate keeps GST embedded
@@ -821,12 +821,12 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
                 ws.cell(row=ri, column=18).value         = f'=IF(Q{ri}="","",ROUND((Q{ri}-O{ri})*0.18,2))'
                 ws.cell(row=ri, column=18).number_format = "#,##0.00"
 
-            # Myntra Payable = Selling Price - Total Charges - GST
-            ws.cell(row=ri, column=19).value         = f'=IF(V{ri}="","",V{ri}-Q{ri}-N(R{ri}))'
+            # Myntra Payable = Base Price - Total Charges - GST
+            ws.cell(row=ri, column=19).value         = f'=IF({base_ref}="","",{base_ref}-Q{ri}-N(R{ri}))'
             ws.cell(row=ri, column=19).number_format = "#,##0.00"
 
-            # Selling Price - GT Price
-            ws.cell(row=ri, column=23).value         = f'=IF(V{ri}="","",V{ri}-O{ri})'
+            # Base Price - GT Price
+            ws.cell(row=ri, column=23).value         = f'=IF({base_ref}="","",{base_ref}-O{ri})'
             ws.cell(row=ri, column=23).number_format = "#,##0.00"
 
             ws.cell(row=ri, column=21).value         = f'=IF(I{ri}="","",S{ri}-M{ri}+T{ri})'
@@ -835,7 +835,7 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
         ws.auto_filter.ref = f"A1:{get_column_letter(len(M_HEADERS))}1"
         nr = len(bdf) + 3
         nc = ws.cell(row=nr, column=1,
-            value="🟡 Amber = Fix Rate.  🟣 Purple = Rebate applied.  ⬜ White/Blue = Slab.  🟠 Orange PWN = fill manually.")
+            value="🟡 Amber = Fix Rate (Recommended Price used as base when present).  🟣 Purple = Rebate applied.  ⬜ White/Blue = Slab.  🟠 Orange PWN = fill manually.")
         nc.font = Font(bold=True, italic=True, size=9, color="7B4F00", name="Calibri")
         nc.fill = PatternFill("solid", fgColor="FFF9E6")
         ws.merge_cells(f"A{nr}:{get_column_letter(len(M_HEADERS))}{nr}")
@@ -885,13 +885,13 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
     return buf.getvalue()
 
 
+@st.cache_data(show_spinner=False)
+def myntra_build_excel_cached(result_df, report_date_str, brand_cfg):
+    return myntra_build_excel(result_df, report_date_str=report_date_str, brand_cfg=brand_cfg)
+
+
 # ═════════════════════════════════════════════════════════════════════════════
-#   █████╗ ███╗   ███╗ █████╗ ███████╗ ██████╗ ███╗   ██╗
-#  ██╔══██╗████╗ ████║██╔══██╗╚══███╔╝██╔═══██╗████╗  ██║
-#  ███████║██╔████╔██║███████║  ███╔╝ ██║   ██║██╔██╗ ██║
-#  ██╔══██║██║╚██╔╝██║██╔══██║ ███╔╝  ██║   ██║██║╚██╗██║
-#  ██║  ██║██║ ╚═╝ ██║██║  ██║███████╗╚██████╔╝██║ ╚████║
-#  ╚═╝  ╚═╝╚═╝     ╚═╝╚═╝  ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═══╝  SECTION
+#  AMAZON SECTION
 # ═════════════════════════════════════════════════════════════════════════════
 
 @st.cache_data(show_spinner=False)
@@ -971,25 +971,20 @@ def amz_reconcile(df, sku_map, pwn_map, closed_map):
     df["Comm%"] = df.apply(_comm_pct, axis=1)
 
     def _get_pwn(seller_sku, oms_sku):
-        # 1) Try the Seller SKU exactly as it appears in the transaction file
         s_key = str(seller_sku).strip()
         if s_key in closed_map: return closed_map[s_key],          closed_map[s_key], "Closed"
         if s_key in pwn_map:    return pwn_map[s_key] + 50,         pwn_map[s_key],    "PWN"
-        # 2) Fall back to the OMS SKU (via Replace Sku mapping)
         o_key = str(oms_sku).strip()
         if o_key != s_key:
             if o_key in closed_map: return closed_map[o_key],       closed_map[o_key], "Closed"
             if o_key in pwn_map:    return pwn_map[o_key] + 50,      pwn_map[o_key],    "PWN"
-        # 3) Not found anywhere -- needs manual entry
         return None, None, None
 
     pwn_data       = df.apply(lambda r: _get_pwn(r["Sku"], r["OMS Sku"]), axis=1)
-    df["PWN+RS50"]    = pwn_data.apply(lambda x: x[0])   # per-unit PWN+10% + ₹50
-    df["PWN+10%"]     = pwn_data.apply(lambda x: x[1])   # per-unit PWN+10% price
+    df["PWN+RS50"]    = pwn_data.apply(lambda x: x[0])
+    df["PWN+10%"]     = pwn_data.apply(lambda x: x[1])
     df["_pwn_source"] = pwn_data.apply(lambda x: x[2])
 
-    # Quantity-adjusted target price -- PWN+RS50 must be multiplied by quantity,
-    # otherwise multi-quantity order lines get compared against a single-unit price.
     qty_num = pd.to_numeric(df["quantity"], errors="coerce").fillna(1)
     qty_num = qty_num.where(qty_num > 0, 1)
     df["_qty_num"]          = qty_num
@@ -1049,7 +1044,6 @@ def _acell(ws, r, c, val, fill, font=None, fmt=None, align="center"):
 
 
 def _amz_formula_cols():
-    """Column letters (within AMZ_EXPORT_COLS layout) used to build live Excel formulas."""
     idx = lambda name: AMZ_EXPORT_COLS.index(name) + 1
     return dict(
         qty   = get_column_letter(idx("quantity")),
@@ -1079,9 +1073,6 @@ _AMZ_FCOL_IDX = {
 
 
 def _write_amz_row_formulas(ws, ri):
-    """Overwrite the derived/computed cells in a data row with live Excel formulas
-    so PWN+10%, quantity, etc. can be edited directly in the sheet and everything
-    downstream (PWN+RS50, PWN+RS50 x Qty, Difference) recalculates automatically."""
     c = _AMZ_FCOL
     f_tsa  = f'={c["ps"]}{ri}+{c["ship"]}{ri}+{c["gift"]}{ri}+{c["promo"]}{ri}+{c["gst"]}{ri}'
     f_comm = f'=IF({c["tsa"]}{ri}=0,"",ROUND({c["sf"]}{ri}/{c["tsa"]}{ri}*100,2))'
@@ -1231,14 +1222,8 @@ tab_myntra, tab_amazon = st.tabs(["  🧾 Myntra  ", "  📦 Amazon  "])
 # ═════════════════════════════════════════════════════════════════════════════
 with tab_myntra:
 
-    # ── Sidebar inputs (shown only when Myntra tab active) ───────────────────
-    # We render sidebar inputs outside the tab because Streamlit sidebar is global.
-    # We use session state to know which tab is "active" via a workaround:
-    # just show all sidebar inputs and label them by platform.
-
     st.markdown("### Myntra Seller Reconciliation")
 
-    # File uploaders inside the tab itself (works cleanly in Streamlit)
     mc1, mc2, mc3, mc4 = st.columns([1.4, 1.3, 1.1, 1.2])
     with mc1:
         m_slab_file = st.file_uploader(
@@ -1259,12 +1244,12 @@ with tab_myntra:
         m_report_date = st.date_input("Report Date", value=datetime.today().date(), key="m_date")
     with m_col_brand:
         m_brand_filter = []
+        m_csv_bytes = []
         if m_csv_files:
             try:
-                _frames = []
-                for f in m_csv_files:
-                    _frames.append(pd.read_csv(f)); f.seek(0)
-                _tmp = pd.concat(_frames, ignore_index=True)
+                # CSVs are read ONCE (cached) and reused below
+                m_csv_bytes = [f.getvalue() for f in m_csv_files]
+                _tmp = myntra_load_csv(m_csv_bytes, [f.name for f in m_csv_files])
                 _tmp["brand"] = _tmp["brand"].astype(str).str.strip()
                 _all_b = sorted(_tmp["brand"].unique().tolist())
                 m_brand_filter = st.multiselect("Filter by Brand", options=_all_b,
@@ -1275,7 +1260,9 @@ with tab_myntra:
     st.markdown("""<div class="upload-hint" style="margin-bottom:1rem;">
 <b>Priority per order:</b> 1. Fix Rate (Brand + Style ID + Date) &nbsp;·&nbsp;
 2. Rate Slab (Brand + Category + SP bracket)<br>
-<b>Fix Rate:</b> Payable = SP − GT − Comm − Fee (GST embedded)<br>
+<b>Fix Rate:</b> if the sheet has a <b>Recommended Price</b>, it is the base price:
+Payable = Recommended Price − GT − Commission − Fixed Fee − Collection Cost (GST embedded).
+Without a Recommended Price it falls back to the order's SP.<br>
 <b>Legacy Slab:</b> V=SP−GT · Comm=rate(V)×V · GST=(Comm+Fee)×18%<br>
 <b>New Slab (Commission/Fixed Fee/Marketing/GT sheets):</b> all brackets matched on SP directly ·
 Comm=rate×SP · GT=flat charge · Fixed Fee=Incentivised Fixed Fee when present for the matched bracket, else Fixed Fee ·
@@ -1298,9 +1285,8 @@ Format is auto-detected.</div>""",
 Myntra Seller Orders export — <code>brand</code>, <code>article type</code>,
 <code>final amount</code>, <code>style id</code>.</div>""", unsafe_allow_html=True)
     else:
-        # ── Detect & load rate file (legacy single-sheet vs new multi-sheet) ────
         import openpyxl as _oxl
-        m_slab_bytes = m_slab_file.read()
+        m_slab_bytes = m_slab_file.getvalue()
         try:
             _wb_peek = _oxl.load_workbook(BytesIO(m_slab_bytes), read_only=True)
             _sheetnames = set(_wb_peek.sheetnames)
@@ -1324,7 +1310,6 @@ Myntra Seller Orders export — <code>brand</code>, <code>article type</code>,
                         f'{n_incentivised} with an Incentivised Fixed Fee override) · '
                         f'Marketing ({len(m_rate_v2["marketing"])} rows) · GT ({len(m_rate_v2["gt"])} rows). '
                         'All brackets matched on Selling Price; Gender ignored.</div>', unsafe_allow_html=True)
-            # This file has no Replace Sku / PWN / Closed sheets by design — try anyway in case it does.
             m_oms_map, m_yrn_map, m_pwn_map, m_closed_map = myntra_load_sku_mapping(m_slab_bytes)
         elif "Rates" in _sheetnames:
             m_rate_format = "legacy"
@@ -1339,11 +1324,10 @@ Myntra Seller Orders export — <code>brand</code>, <code>article type</code>,
                      "or Commission/Fixed Fee/Seller Marketing/GT sheets (new).")
             st.stop()
 
-        # ── Optional dedicated SKU-mapping file (overrides/fills in whatever was found above) ─
         if m_map_file:
             with st.spinner("Loading SKU mapping…"):
                 try:
-                    _oms2, _yrn2, _pwn2, _closed2 = myntra_load_sku_mapping(m_map_file.read())
+                    _oms2, _yrn2, _pwn2, _closed2 = myntra_load_sku_mapping(m_map_file.getvalue())
                     m_oms_map.update(_oms2); m_yrn_map.update(_yrn2)
                     m_pwn_map.update(_pwn2); m_closed_map.update(_closed2)
                     st.success(f"✅ SKU mapping loaded — {len(_oms2):,} Replace Sku · "
@@ -1375,20 +1359,22 @@ Fix the rate file and re-upload.</div>""", unsafe_allow_html=True)
         if m_fix_file:
             with st.spinner("Loading fix rates…"):
                 try:
-                    m_fix_df, m_rebate_df = myntra_load_fix_rate(m_fix_file.read())
+                    m_fix_df, m_rebate_df = myntra_load_fix_rate(m_fix_file.getvalue())
                     n_combos = m_fix_df[["Brand Name","Style Id"]].drop_duplicates().shape[0]
-                    st.success(f"✅ Fix Rate loaded — {len(m_fix_df)} rows · {n_combos} combos")
+                    n_rp = int((m_fix_df["Recommended Price"].fillna(0) > 0).sum())
+                    st.success(f"✅ Fix Rate loaded — {len(m_fix_df)} rows · {n_combos} combos · "
+                               f"{n_rp} with Recommended Price")
                     if m_rebate_df is not None and not m_rebate_df.empty:
                         n_rcombos = m_rebate_df[["Brand Name","Style Id"]].drop_duplicates().shape[0]
                         st.success(f"✅ Rebate tab loaded — {len(m_rebate_df)} rows · {n_rcombos} combos")
                 except Exception as e:
                     st.warning(f"Fix Rate / Rebate not loaded: {e}")
 
-        # ── Load CSV ──────────────────────────────────────────────────────────
+        # ── Load CSV (cached; bytes already read once above) ──────────────────
         with st.spinner("Reading orders…"):
             try:
-                files_bytes = [f.read() for f in m_csv_files]
-                filenames   = [f.name   for f in m_csv_files]
+                files_bytes = m_csv_bytes or [f.getvalue() for f in m_csv_files]
+                filenames   = [f.name for f in m_csv_files]
                 m_orders_df = myntra_load_csv(files_bytes, filenames)
                 m_orders_df["brand"]        = m_orders_df["brand"].astype(str).str.strip()
                 m_orders_df["article type"] = m_orders_df["article type"].astype(str).str.strip()
@@ -1448,17 +1434,17 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
                 st.markdown("**Current configuration:**")
                 st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
 
-        # ── Reconcile ─────────────────────────────────────────────────────────
+        # ── Reconcile (cached) ────────────────────────────────────────────────
         with st.spinner("Reconciling…"):
-            m_result = myntra_reconcile(
-    m_rates, m_orders_df, m_oms_map, m_yrn_map, m_pwn_map, m_closed_map,
-    fix_df=m_fix_df, rebate_df=m_rebate_df, report_date=m_report_date,
-    brand_filter=m_brand_filter if m_brand_filter else None,
-    brand_cfg=m_brand_cfg,
-    rate_format=m_rate_format, rate_v2=m_rate_v2)
+            m_result = myntra_reconcile_cached(
+                m_rates, m_orders_df, m_oms_map, m_yrn_map, m_pwn_map, m_closed_map,
+                m_fix_df, m_rebate_df, m_report_date,
+                m_brand_filter if m_brand_filter else None, m_brand_cfg,
+                m_rate_format, m_rate_v2)
         m_ok_df    = m_result[m_result["_slab_ok"] == True]
         m_bad_df   = m_result[m_result["_slab_ok"] == False]
         m_fix_rows = int((m_result["_rate_source"] == "Fix Rate").sum())
+        m_recprice_rows = int(m_result["_rec_used"].fillna(False).astype(bool).sum()) if "_rec_used" in m_result else 0
         m_rebate_rows  = int((m_result["_rebate"].fillna(0) != 0).sum()) if "_rebate" in m_result else 0
         m_rebate_total = round(m_result["_rebate"].fillna(0).sum(), 2) if "_rebate" in m_result else 0.0
         m_incentivised_rows = int((m_result["_fee_source"] == "Incentivised Fixed Fee").sum()) if "_fee_source" in m_result else 0
@@ -1477,7 +1463,7 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
             ("Myntra Payable",       f"₹{total_payable:,.0f}", None, "after all deductions"),
             ("Total Charges+GST",    f"₹{total_tc_gst:,.0f}", None, "platform fees"),
             ("Fix Rate Applied",     f"{m_fix_rows}/{total_orders}",
-             "positive" if m_fix_rows>0 else None, "style-level overrides"),
+             "positive" if m_fix_rows>0 else None, f"{m_recprice_rows} on Recommended Price"),
             ("Rebate Applied",       f"{m_rebate_rows} · ₹{m_rebate_total:,.0f}",
              "positive" if m_rebate_rows>0 else None, "style + date window match"),
         ]
@@ -1495,7 +1481,8 @@ Pre-filled with defaults (Marketing 3%, Return ₹45, Royalty 1%).</div>""", uns
                 unsafe_allow_html=True)
         if m_fix_rows > 0:
             st.markdown(f"""<br><div class="warn-box">
-🔒 <b>{m_fix_rows} orders</b> used Fix Rate — GT/Commission/Fixed Fee from Fix Rate sheet.</div>""",
+🔒 <b>{m_fix_rows} orders</b> used Fix Rate — GT/Commission/Fixed Fee/Collection Cost from the Fix Rate sheet;
+<b>{m_recprice_rows}</b> of them were charged on the <b>Recommended Price</b>.</div>""",
                 unsafe_allow_html=True)
         if m_incentivised_rows > 0:
             st.markdown(f"""<br><div class="info-box">
@@ -1534,6 +1521,7 @@ in the Rebate column (GT/Commission/Fixed Fee/Payable unchanged).</div>""",
                 "Selling Price (₹)":  round(bdf["final amount"].sum(),2),
                 "GT Charges (₹)":     round(bok["_GT"].sum(),2),
                 "Commission (₹)":     round(bok["_comm_amt"].sum(),2),
+                "Collection Cost (₹)":round(bok["_collection"].fillna(0).sum(),2),
                 "Total Charges (₹)":  round(bok["_total_charges"].sum(),2),
                 "GST (₹)":            round(bok["_gst"].sum(),2),
                 "Rebate (₹)":         rb_sum,
@@ -1556,14 +1544,16 @@ in the Rebate column (GT/Commission/Fixed Fee/Payable unchanged).</div>""",
                 "order release id":"Order ID","order line id":"Line ID","style id":"Style ID",
                 "seller sku code":"SKU","article type":"Category","order status":"Status",
                 "_source_file":"Source File","_rate_source":"Rate Source",
-                "final amount":"Selling Price ₹","_V":"SP−GT ₹","_comm_amt":"Commission ₹",
+                "final amount":"Selling Price ₹","_base_price":"Base Price ₹",
+                "_V":"Base−GT ₹","_comm_amt":"Commission ₹",
                 "_GT":"GT Charges ₹","_fixed_fee":"Fixed Fee ₹","_fee_source":"Fixed Fee Source",
+                "_collection":"Collection Cost ₹",
                 "_total_charges":"Total Charges ₹",
                 "_gst":"GST ₹","_myntra_payable":"Myntra Payable ₹",
                 "_marketing":"Marketing ₹","_return_ch":"Return Charges ₹",
                 "_royalty":"Royalty ₹","_pwn":"PWN+10% ₹","_rebate":"Rebate ₹",
             }
-            NUM_KEYS = {"final amount","_V","_comm_amt","_GT","_fixed_fee",
+            NUM_KEYS = {"final amount","_base_price","_V","_comm_amt","_GT","_fixed_fee","_collection",
                         "_total_charges","_gst","_myntra_payable","_marketing","_return_ch","_royalty","_pwn","_rebate"}
 
             for inner_tab, brand in zip(inner_tabs[:-1], brands_in_result):
@@ -1605,11 +1595,13 @@ in the Rebate column (GT/Commission/Fixed Fee/Payable unchanged).</div>""",
                         if row.get("Rate Source") == "Fix Rate": return ["background-color:#fffbeb"]*len(row)
                         return [""]*len(row)
 
-                    st.dataframe(display_df.style
-                        .format({c:"{:,.2f}" for c in num_dcols if c in display_df.columns}, na_rep="")
-                        .apply(_highlight, axis=1),
-                        use_container_width=True, hide_index=True,
-                        height=min(420, 45+35*len(display_df)))
+                    # Row-by-row styling is slow on big tables — only apply it up to 2000 rows
+                    _fmt = {c:"{:,.2f}" for c in num_dcols if c in display_df.columns}
+                    _sty = display_df.style.format(_fmt, na_rep="")
+                    if len(display_df) <= 2000:
+                        _sty = _sty.apply(_highlight, axis=1)
+                    st.dataframe(_sty, use_container_width=True, hide_index=True,
+                                 height=min(420, 45+35*len(display_df)))
 
                     if len(mis) > 0:
                         st.markdown(f'<div class="warn-box">⚠️ {len(mis)} rows had no matching slab or fix rate.</div>', unsafe_allow_html=True)
@@ -1630,7 +1622,7 @@ in the Rebate column (GT/Commission/Fixed Fee/Payable unchanged).</div>""",
         col_dl, col_info = st.columns([1,3])
         with col_dl:
             with st.spinner("Preparing Excel…"):
-                m_xlsx = myntra_build_excel(m_result, report_date_str=str(m_report_date), brand_cfg=m_brand_cfg)
+                m_xlsx = myntra_build_excel_cached(m_result, str(m_report_date), m_brand_cfg)
             st.download_button("📥 Download Myntra Reconciliation (.xlsx)",
                                data=m_xlsx, file_name="Myntra_Reconciliation.xlsx",
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1640,6 +1632,8 @@ in the Rebate column (GT/Commission/Fixed Fee/Payable unchanged).</div>""",
 Column headers show the <b>actual rate</b> applied for each brand.<br>
 🟡 Amber = Fix Rate &nbsp;·&nbsp; 🟣 Purple = Rebate applied &nbsp;·&nbsp;
 ⬜ White/Blue = Slab &nbsp;·&nbsp; 🟠 Orange PWN = fill manually.<br>
+"Collection Cost" and "Recommended Price" are the last two columns; Total Charges includes Collection Cost,
+and Fix Rate rows with a Recommended Price calculate Payable from it.<br>
 "Fixed Fee Source" column shows whether Fixed Fee or Incentivised Fixed Fee was used.</div>""",
                 unsafe_allow_html=True)
 
@@ -1792,7 +1786,6 @@ Amazon Custom Unified Transaction export from Seller Central. Multiple files mer
             use_container_width=True, hide_index=True)
         st.markdown("<br>", unsafe_allow_html=True)
 
-        # ── SKU-level summary (Orders) ─────────────────────────────────────────
         # ── SKU-level summary (Orders) ─────────────────────────────────────────
         st.markdown('<div class="section-header">🔍 SKU-Level Detail (Orders)</div>', unsafe_allow_html=True)
         if not a_orders_df.empty:
