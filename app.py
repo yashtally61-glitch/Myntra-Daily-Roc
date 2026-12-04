@@ -1233,7 +1233,7 @@ def amz_build_excel(result_df, report_label=""):
                     val = None
                 font = diff_font if ci==30 else nf
                 if ci==6: _acell(ws, ri, ci, val, base_fill, nf, align="left")
-                else: _acell(ws, ri, ci, val, base_fill, font, fmt)
+                                else: _acell(ws, ri, ci, val, base_fill, font, fmt)
             _write_amz_row_formulas(ws, ri)
             if pwn_src == "Closed":
                 ws.cell(row=ri, column=AMZ_EXPORT_COLS.index("PWN+10%") + 1).fill = PatternFill("solid", fgColor="FF9999")
