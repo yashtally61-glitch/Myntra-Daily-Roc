@@ -1131,9 +1131,7 @@ _AMZ_FCOL_IDX = {
 }
 
 
-            _write_amz_row_formulas(ws, ri)
-            if row.get("_pwn_source") == "Closed":
-                ws.cell(row=ri, column=AMZ_EXPORT_COLS.index("PWN+10%") + 1).fill = PatternFill("solid", fgColor="FF9999")
+def _write_amz_row_formulas(ws, ri):
     c = _AMZ_FCOL
     f_tsa  = f'={c["ps"]}{ri}+{c["ship"]}{ri}+{c["gift"]}{ri}+{c["promo"]}{ri}+{c["gst"]}{ri}'
     f_comm = f'=IF({c["tsa"]}{ri}=0,"",ROUND({c["sf"]}{ri}/{c["tsa"]}{ri}*100,2))'
@@ -1157,7 +1155,8 @@ def amz_build_excel(result_df, report_label=""):
     wb   = Workbook()
     hf   = Font(bold=True, color="FFFFFF", size=10, name="Calibri")
     nf   = Font(size=9, name="Calibri")
-    bf   = Font(bold=True, size=9, name="Calibri")
+    closed_fill = PatternFill("solid", fgColor="FF9999")
+    pwn_col     = AMZ_EXPORT_COLS.index("PWN+10%") + 1
 
     # ── Summary ───────────────────────────────────────────────────────────────
     ws_s = wb.active; ws_s.title = "Summary"
@@ -1216,7 +1215,7 @@ def amz_build_excel(result_df, report_label=""):
             _acell(ws, 1, ci, h, _A_HF, hf)
             ws.column_dimensions[get_column_letter(ci)].width = w
         ws.row_dimensions[1].height = 28
-                for ri,(_, row) in enumerate(sub.iterrows(),2):
+        for ri,(_, row) in enumerate(sub.iterrows(),2):
             pwn_src = row.get("_pwn_source")
             base_fill = _A_PF if pwn_src=="PWN" else (_A_UF if ri%2==0 else _A_A2)
             diff_val  = row.get("Difference")
@@ -1233,14 +1232,14 @@ def amz_build_excel(result_df, report_label=""):
                     val = None
                 font = diff_font if ci==30 else nf
                 if ci==6: _acell(ws, ri, ci, val, base_fill, nf, align="left")
-                                else: _acell(ws, ri, ci, val, base_fill, font, fmt)
-                        _write_amz_row_formulas(ws, ri)
+                else: _acell(ws, ri, ci, val, base_fill, font, fmt)
+            _write_amz_row_formulas(ws, ri)
             if pwn_src == "Closed":
-                ws.cell(row=ri, column=AMZ_EXPORT_COLS.index("PWN+10%") + 1).fill = PatternFill("solid", fgColor="FF9999")
+                ws.cell(row=ri, column=pwn_col).fill = closed_fill
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = f"A1:{get_column_letter(len(AMZ_EXPORT_COLS))}1"
         nr = len(sub)+3
-        nc = ws.cell(row=nr,column=1,value="🟢 Green=PWN matched · 🟡 Yellow=No match · 🔴 Red=Closed · Difference=Net Total−(PWN+RS50×Qty) — live formulas, editable PWN+10%/Qty")
+        nc = ws.cell(row=nr,column=1,value="🟢 Green=PWN matched · 🟡 Yellow=No match · 🔴 Red price cell=Closed · Difference=Net Total−(PWN+RS50×Qty) — live formulas, editable PWN+10%/Qty")
         nc.font = Font(bold=True,italic=True,size=9,color="14532D",name="Calibri")
         nc.fill = PatternFill("solid",fgColor="DCFCE7")
         ws.merge_cells(f"A{nr}:{get_column_letter(len(AMZ_EXPORT_COLS))}{nr}")
@@ -1256,15 +1255,15 @@ def amz_build_excel(result_df, report_label=""):
             val = row.get(col)
             fmt = "#,##0.00" if ci in AMZ_NUM_CI else None
             if isinstance(val, pd.Timestamp):
-                    val = val.tz_localize(None) if val.tzinfo is not None else val
-                    val = val.to_pydatetime() if not pd.isnull(val) else None
-                    fmt = "dd-mmm-yyyy hh:mm"
+                val = val.tz_localize(None) if val.tzinfo is not None else val
+                val = val.to_pydatetime() if not pd.isnull(val) else None
+                fmt = "dd-mmm-yyyy hh:mm"
             elif val is not None and isinstance(val, float) and np.isnan(val):
                 val = None
             _acell(ws_all, ri, ci, val, alt, nf, fmt)
-                _write_amz_row_formulas(ws_all, ri)
+        _write_amz_row_formulas(ws_all, ri)
         if row.get("_pwn_source") == "Closed":
-            ws_all.cell(row=ri, column=AMZ_EXPORT_COLS.index("PWN+10%") + 1).fill = PatternFill("solid", fgColor="FF9999")
+            ws_all.cell(row=ri, column=pwn_col).fill = closed_fill
     ws_all.freeze_panes = "A2"
     ws_all.auto_filter.ref = f"A1:{get_column_letter(len(AMZ_EXPORT_COLS))}1"
 
