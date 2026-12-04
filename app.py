@@ -861,6 +861,10 @@ def myntra_build_excel(result_df, report_date_str="", brand_cfg=None):
                     fmt = "#,##0.00" if ci in num_ci else ("#,##0" if ci == 8 else None)
                     _mcell(ws, ri, ci, val, alt, rfont, fmt)
 
+            # Colour only the Closed SKU price
+            if row.get("_pwn_source") == "Closed":
+                ws.cell(row=ri, column=9).fill = PatternFill("solid", fgColor="FFC7CE")
+
             # Base price column: Recommended Price (AD) when used on a Fix Rate row, else Selling Price (V)
             base_ref = f"AD{ri}" if rec_used else f"V{ri}"
 
@@ -1127,7 +1131,9 @@ _AMZ_FCOL_IDX = {
 }
 
 
-def _write_amz_row_formulas(ws, ri):
+            _write_amz_row_formulas(ws, ri)
+            if row.get("_pwn_source") == "Closed":
+                ws.cell(row=ri, column=AMZ_EXPORT_COLS.index("PWN+10%") + 1).fill = PatternFill("solid", fgColor="FF9999")
     c = _AMZ_FCOL
     f_tsa  = f'={c["ps"]}{ri}+{c["ship"]}{ri}+{c["gift"]}{ri}+{c["promo"]}{ri}+{c["gst"]}{ri}'
     f_comm = f'=IF({c["tsa"]}{ri}=0,"",ROUND({c["sf"]}{ri}/{c["tsa"]}{ri}*100,2))'
@@ -1212,7 +1218,7 @@ def amz_build_excel(result_df, report_label=""):
         ws.row_dimensions[1].height = 28
         for ri,(_, row) in enumerate(sub.iterrows(),2):
             pwn_src = row.get("_pwn_source")
-            base_fill = _A_NF if pwn_src=="Closed" else (_A_PF if pwn_src=="PWN" else (_A_UF if ri%2==0 else _A_A2))
+            base_fill = _A_PF if pwn_src=="PWN" else (_A_UF if ri%2==0 else _A_A2)
             diff_val  = row.get("Difference")
             diff_font = Font(size=9,name="Calibri",bold=True,
                              color="15803D" if (diff_val is not None and not np.isnan(float(diff_val if diff_val is not None else 0)) and diff_val>=0) else "B91C1C")
@@ -1254,7 +1260,9 @@ def amz_build_excel(result_df, report_label=""):
             elif val is not None and isinstance(val, float) and np.isnan(val):
                 val = None
             _acell(ws_all, ri, ci, val, alt, nf, fmt)
-        _write_amz_row_formulas(ws_all, ri)
+                _write_amz_row_formulas(ws_all, ri)
+        if row.get("_pwn_source") == "Closed":
+            ws_all.cell(row=ri, column=AMZ_EXPORT_COLS.index("PWN+10%") + 1).fill = PatternFill("solid", fgColor="FF9999")
     ws_all.freeze_panes = "A2"
     ws_all.auto_filter.ref = f"A1:{get_column_letter(len(AMZ_EXPORT_COLS))}1"
 
