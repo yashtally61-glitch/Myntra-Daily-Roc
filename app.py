@@ -1216,7 +1216,7 @@ def amz_build_excel(result_df, report_label=""):
             _acell(ws, 1, ci, h, _A_HF, hf)
             ws.column_dimensions[get_column_letter(ci)].width = w
         ws.row_dimensions[1].height = 28
-        for ri,(_, row) in enumerate(sub.iterrows(),2):
+                for ri,(_, row) in enumerate(sub.iterrows(),2):
             pwn_src = row.get("_pwn_source")
             base_fill = _A_PF if pwn_src=="PWN" else (_A_UF if ri%2==0 else _A_A2)
             diff_val  = row.get("Difference")
@@ -1235,6 +1235,8 @@ def amz_build_excel(result_df, report_label=""):
                 if ci==6: _acell(ws, ri, ci, val, base_fill, nf, align="left")
                 else: _acell(ws, ri, ci, val, base_fill, font, fmt)
             _write_amz_row_formulas(ws, ri)
+            if pwn_src == "Closed":
+                ws.cell(row=ri, column=AMZ_EXPORT_COLS.index("PWN+10%") + 1).fill = PatternFill("solid", fgColor="FF9999")
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = f"A1:{get_column_letter(len(AMZ_EXPORT_COLS))}1"
         nr = len(sub)+3
